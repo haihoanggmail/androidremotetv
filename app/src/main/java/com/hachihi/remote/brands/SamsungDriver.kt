@@ -16,26 +16,39 @@ class SamsungDriver(private val ip: String) : BrandDriver {
 
     override suspend fun connect(credential: String?): BrandResult {
         val name = Base64.encodeToString("HachihiRemote".toByteArray(), Base64.NO_WRAP)
-        val tokenPart = if (credential.isNullOrBlank()) "" else "&token=$credential"
-        val url = "wss://$ip:8002/api/v2/channels/samsung.remote.control?name=$name$tokenPart"
-        val ready = CompletableDeferred<BrandResult>()
-        ws = LanHttp.client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val j = runCatching { JSONObject(text) }.getOrNull() ?: return
-                when (j.optString("event")) {
-                    "ms.channel.connect" ->
-                        ready.complete(BrandResult.Ok(j.optJSONObject("data")?.optString("token")?.ifBlank { null } ?: credential))
-                    "ms.channel.timeOut", "ms.error" ->
-                        ready.complete(BrandResult.Fail("TV từ chối hoặc hết thời gian chờ"))
+        val tokenPart = if (credential.isNullOrBlank()) "" else "&token=${credential.trim()}"
+        val urls = listOf(
+            "wss://$ip:8002/api/v2/channels/samsung.remote.control?name=$name$tokenPart",
+            "ws://$ip:8001/api/v2/channels/samsung.remote.control?name=$name$tokenPart"
+        )
+        var lastResult: BrandResult = BrandResult.Fail("Không kết nối được Samsung Tizen")
+        for (url in urls) {
+            val ready = CompletableDeferred<BrandResult>()
+            val socket = LanHttp.client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val j = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    when (j.optString("event")) {
+                        "ms.channel.connect" ->
+                            ready.complete(BrandResult.Ok(j.optJSONObject("data")?.optString("token")?.ifBlank { null } ?: credential))
+                        "ms.channel.timeOut", "ms.error" ->
+                            ready.complete(BrandResult.Fail("TV từ chối hoặc hết thời gian chờ"))
+                    }
                 }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    ready.complete(BrandResult.Fail(t.message ?: "Không kết nối được"))
+                }
+            })
+            val res = withTimeoutOrNull(25_000) { ready.await() }
+                ?: BrandResult.NeedsUserAction("Hãy bấm Cho phép trên màn hình TV")
+            if (res is BrandResult.Ok) {
+                ws = socket
+                return res
             }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                ready.complete(BrandResult.Fail(t.message ?: "Không kết nối được"))
-            }
-        })
-        // Cho người dùng 30 giây bấm "Cho phép" trên TV.
-        return withTimeoutOrNull(30_000) { ready.await() }
-            ?: BrandResult.NeedsUserAction("Hãy bấm Cho phép trên màn hình TV")
+            socket.close(1000, null)
+            lastResult = res
+            if (res is BrandResult.NeedsUserAction) return res
+        }
+        return lastResult
     }
 
     override suspend fun send(key: RemoteKey): BrandResult {

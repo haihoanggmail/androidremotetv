@@ -9,18 +9,22 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.automirrored.rounded.VolumeMute
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -63,7 +67,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +79,7 @@ import com.hachihi.remote.data.ConnectionState
 import com.hachihi.remote.data.SendStatus
 import com.hachihi.remote.ui.components.FitToHeight
 import com.hachihi.remote.data.DeviceMode
+import com.hachihi.remote.data.DiscoveredDevice
 import com.hachihi.remote.data.RemoteLayout
 import com.hachihi.remote.data.Strings
 import com.hachihi.remote.data.TvDevice
@@ -95,6 +102,9 @@ fun RemoteScreen(
     onSaveGroup: (String) -> Unit,
     onDeleteGroup: (String) -> Unit,
     onConnectDevices: (List<Int>) -> Unit,
+    onPairDevice: (Int) -> Unit,
+    onAddDiscovered: (DiscoveredDevice) -> Unit,
+    onScanNetwork: () -> Unit,
     onPressKey: (String) -> Unit,
     onPerformAction: (String) -> Unit,
     onSendText: (String) -> Unit,
@@ -106,6 +116,9 @@ fun RemoteScreen(
     onToggleTouchpad: () -> Unit,
     onToggleRemoteOnly: (Boolean) -> Unit,
     onVoiceClick: () -> Unit,
+    onWakeDevice: (Int) -> Unit,
+    onSelectIrProfile: (com.hachihi.remote.ir.IrProfile) -> Unit,
+    onSendIrKey: (String) -> Unit,
     onNavigateToDevices: () -> Unit,
     onNavigateToMedia: () -> Unit
 ) {
@@ -127,6 +140,8 @@ fun RemoteScreen(
     var showSaveGroupDialog by remember { mutableStateOf(false) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
     var railExpanded by remember { mutableStateOf(false) }
+    var touchpadDragging by remember { mutableStateOf(false) }
+    var showAdvancedTools by remember { mutableStateOf(false) }
 
     if (showPowerConfirm && selected.size == 1) {
         PowerConfirmDialog(
@@ -221,7 +236,8 @@ fun RemoteScreen(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(8.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -275,7 +291,9 @@ fun RemoteScreen(
                         onToggleTouchpad = onToggleTouchpad,
                         onLaunchApp = { onPerformAction("app:$it") },
                         onVoiceClick = onVoiceClick,
-                        ledColor = ledColor
+                        ledColor = ledColor,
+                        hapticsEnabled = state.prefs.hapticsEnabled,
+                        onTouchpadDragging = { touchpadDragging = it }
                     )
                 }
                 if (fitState.value) {
@@ -351,7 +369,9 @@ fun RemoteScreen(
                         onToggleTouchpad = onToggleTouchpad,
                         onLaunchApp = { onPerformAction("app:$it") },
                         onVoiceClick = onVoiceClick,
-                        ledColor = ledColor
+                        ledColor = ledColor,
+                        hapticsEnabled = state.prefs.hapticsEnabled,
+                        onTouchpadDragging = { touchpadDragging = it }
                     )
                 }
 
@@ -378,106 +398,270 @@ fun RemoteScreen(
                 }
             }
         } else {
-            // Compact phone layout: remote-first, collapsible device selector & quick tools below
+            // Compact phone layout: single contextual device bar / auto-scan CTA + one-hand remote + collapsed advanced tools
+            val foundUsable = (state.lastScanReport?.devices ?: state.scanPartialDevices)
+                .filter { !it.added && it.mode != null }
+                .take(3)
+            val needsPinDevice = selected.firstOrNull {
+                it.mode == DeviceMode.REMOTE && it.error.startsWith("InvalidAuth")
+            }
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .verticalScroll(rememberScrollState(), enabled = !touchpadDragging)
+                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp)
             ) {
-                // Collapsible Target Device Selector
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                if (state.devices.isEmpty()) {
+                    // Single focused empty-state CTA with live auto-scan suggestions
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { railExpanded = !railExpanded }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("device_selector_toggle")
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when (selected.size) {
-                                        0 -> Strings.t(lang, "Chọn thiết bị", "Select device")
-                                        1 -> selected.first().name
-                                        else -> Strings.t(lang, "Nhóm ${selected.size} thiết bị", "${selected.size} devices")
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        selected.isEmpty() -> Strings.t(lang, "Chạm để chọn hoặc quét TV", "Tap to choose or scan TV")
-                                        selected.size == 1 -> "${selected.first().ip} • ${Strings.stateLabel(lang, selected.first().state)}"
-                                        else -> "${selected.count { it.state == ConnectionState.CONNECTED }}/${selected.size} " + Strings.t(lang, "kết nối", "connected")
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.Tv,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (state.isScanning) {
+                                            Strings.t(lang, "Đang tìm TV trong Wi-Fi…", "Scanning Wi-Fi for TVs…")
+                                        } else {
+                                            Strings.t(lang, "Chưa có TV/Box nào", "No TV/Box added yet")
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = state.scanStatus.ifBlank {
+                                            Strings.t(lang, "Quét 1 chạm để tìm & kết nối TV", "One-tap scan to find & connect TV")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = if (state.isScanning) onNavigateToDevices else onScanNetwork,
+                                    modifier = Modifier.testTag("empty_scan_cta")
+                                ) {
+                                    Text(
+                                        if (state.isScanning) Strings.t(lang, "Xem", "View")
+                                        else Strings.t(lang, "Tìm TV", "Find TV"),
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                            Icon(
-                                imageVector = if (railExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null
-                            )
+                            if (foundUsable.isNotEmpty()) {
+                                foundUsable.forEach { d ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(d.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "${d.brand.ifEmpty { d.brandHint.ifEmpty { Strings.modeLabel(d.mode!!) } }} • ${d.ip}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(onClick = { onAddDiscovered(d) }) {
+                                                Text(Strings.t(lang, "Kết nối", "Connect"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        AnimatedVisibility(visible = railExpanded) {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                DeviceRailContent(
-                                    state = state,
-                                    selected = selected,
-                                    onSelectDevice = {
-                                        onSelectDevice(it)
-                                        if (!state.groupMode) railExpanded = false
-                                    },
-                                    onSelectIds = { ids, gm ->
-                                        onSelectIds(ids, gm)
-                                        if (!gm) railExpanded = false
-                                    },
-                                    onSetGroupMode = onSetGroupMode,
-                                    onToggleFavorite = onToggleFavorite,
-                                    onRequestSaveGroup = { showSaveGroupDialog = true },
-                                    onDeleteGroup = onDeleteGroup,
-                                    onNavigateToDevices = onNavigateToDevices
+                    }
+                } else {
+                    // Unified device status & quick switcher bar (with inline PIN / Reconnect / Rescan actions)
+                    val dotColor = when {
+                        selected.isEmpty() -> Color(0xFF94A3B8)
+                        hasDisconnected -> Color(0xFFEF4444)
+                        selected.any { it.state == ConnectionState.CONNECTING || it.state == ConnectionState.RECONNECTING } -> Color(0xFFF59E0B)
+                        else -> Color(0xFF22C55E)
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasDisconnected) Color(0xFFEF4444).copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { railExpanded = !railExpanded }
+                                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                                    .testTag("device_selector_toggle")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
                                 )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = when (selected.size) {
+                                            0 -> Strings.t(lang, "Chọn thiết bị", "Select device")
+                                            1 -> selected.first().name
+                                            else -> Strings.t(lang, "Nhóm ${selected.size} thiết bị", "${selected.size} devices")
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            selected.isEmpty() -> Strings.t(lang, "Chạm để chọn TV đã lưu", "Tap to pick a saved TV")
+                                            needsPinDevice != null -> Strings.t(lang, "Cần ghép nối mã PIN trên TV", "PIN pairing required on TV")
+                                            hasDisconnected -> Strings.t(lang, "Mất kết nối • Kiểm tra cùng Wi-Fi", "Disconnected • Check same Wi-Fi")
+                                            selected.size == 1 -> "${selected.first().ip} • ${Strings.stateLabel(lang, selected.first().state)}"
+                                            else -> "${selected.count { it.state == ConnectionState.CONNECTED }}/${selected.size} " + Strings.t(lang, "kết nối", "connected")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (needsPinDevice != null) {
+                                    TextButton(onClick = { onPairDevice(needsPinDevice.id) }) {
+                                        Text(Strings.t(lang, "Ghép PIN", "Pair PIN"), maxLines = 1)
+                                    }
+                                } else if (hasDisconnected) {
+                                    val wolTarget = selected.firstOrNull { it.mac.isNotBlank() }
+                                    if (wolTarget != null) {
+                                        TextButton(onClick = { onWakeDevice(wolTarget.id) }) {
+                                            Text("WoL", maxLines = 1)
+                                        }
+                                    }
+                                    TextButton(onClick = { onConnectDevices(selected.map { it.id }) }) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(Strings.t(lang, "Thử lại", "Retry"), maxLines = 1)
+                                    }
+                                }
+                                IconButton(onClick = { railExpanded = !railExpanded }) {
+                                    Icon(
+                                        imageVector = if (railExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = Strings.t(lang, "Đổi thiết bị", "Switch device")
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = railExpanded) {
+                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    DeviceRailContent(
+                                        state = state,
+                                        selected = selected,
+                                        onSelectDevice = {
+                                            onSelectDevice(it)
+                                            if (!state.groupMode) railExpanded = false
+                                        },
+                                        onSelectIds = { ids, gm ->
+                                            onSelectIds(ids, gm)
+                                            if (!gm) railExpanded = false
+                                        },
+                                        onSetGroupMode = onSetGroupMode,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onRequestSaveGroup = { showSaveGroupDialog = true },
+                                        onDeleteGroup = onDeleteGroup,
+                                        onNavigateToDevices = onNavigateToDevices
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                if (hasDisconnected) {
-                    DisconnectedBanner(lang) { onConnectDevices(selected.map { it.id }) }
-                }
-
-                if (state.devices.isEmpty()) {
+                if (state.hasIrEmitter) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(10.dp)
                         ) {
                             Text(
-                                text = Strings.t(lang, "Chưa có TV/Box nào. Quét LAN để thêm ngay!", "No TV/Box yet. Scan your Wi-Fi to add!"),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
+                                text = Strings.t(lang, "Hồng ngoại (IR Blaster tích hợp)", "Built-in IR Blaster"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Button(onClick = onNavigateToDevices, modifier = Modifier.testTag("empty_scan_cta")) {
-                                Text(Strings.t(lang, "Tìm TV", "Find TV"))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                com.hachihi.remote.ir.IrProfile.entries.forEach { p ->
+                                    androidx.compose.material3.FilterChip(
+                                        selected = state.irProfile == p,
+                                        onClick = { onSelectIrProfile(p) },
+                                        label = { Text(p.label.substringBefore(" "), maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(onClick = { onSendIrKey("POWER") }, modifier = Modifier.weight(1f)) {
+                                    Text(Strings.t(lang, "Nguồn", "Power"), maxLines = 1)
+                                }
+                                OutlinedButton(onClick = { onSendIrKey("VOLUME_DOWN") }, modifier = Modifier.weight(1f)) {
+                                    Text("Vol-", maxLines = 1)
+                                }
+                                OutlinedButton(onClick = { onSendIrKey("VOLUME_UP") }, modifier = Modifier.weight(1f)) {
+                                    Text("Vol+", maxLines = 1)
+                                }
+                                OutlinedButton(onClick = { onSendIrKey("VOLUME_MUTE") }, modifier = Modifier.weight(1f)) {
+                                    Text("Mute", maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -492,29 +676,57 @@ fun RemoteScreen(
                     controlEnabled = allControl,
                     powerEnabled = powerEnabled,
                     remoteAppsEnabled = allRemote,
-                    shortcuts = state.shortcuts,
+                    shortcuts = state.shortcuts.take(4),
                     onPressKey = onPressKey,
                     onPowerClick = { showPowerConfirm = true },
                     onToggleTouchpad = onToggleTouchpad,
                     onLaunchApp = { onPerformAction("app:$it") },
                     onVoiceClick = onVoiceClick,
-                    ledColor = ledColor
+                    ledColor = ledColor,
+                    hapticsEnabled = state.prefs.hapticsEnabled,
+                    onTouchpadDragging = { touchpadDragging = it }
                 )
 
-                QuickControlPanel(
-                    state = state,
-                    selected = selected,
-                    allRemote = allRemote,
-                    allControl = allControl,
-                    onPerformAction = onPerformAction,
-                    onSendText = onSendText,
-                    onSearchYouTube = onSearchYouTube,
-                    onSendUrl = onSendUrl,
-                    onSetSleepTimer = onSetSleepTimer,
-                    onOpenAddShortcut = { showAddShortcutDialog = true },
-                    onDeleteShortcut = onDeleteShortcut,
-                    onNavigateToMedia = onNavigateToMedia
-                )
+                // Collapsible advanced tools (keeps Remote screen calm and one-hand friendly by default)
+                OutlinedButton(
+                    onClick = { showAdvancedTools = !showAdvancedTools },
+                    modifier = Modifier.fillMaxWidth().testTag("toggle_advanced_tools")
+                ) {
+                    Icon(
+                        if (showAdvancedTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (showAdvancedTools) {
+                            Strings.t(lang, "Ẩn công cụ nâng cao", "Hide advanced tools")
+                        } else {
+                            Strings.t(lang, "Công cụ nâng cao (Nhập chữ, Link, Hẹn giờ)", "More tools (Text, Links, Timer)")
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvancedTools) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        QuickControlPanel(
+                            state = state,
+                            selected = selected,
+                            allRemote = allRemote,
+                            allControl = allControl,
+                            onPerformAction = onPerformAction,
+                            onSendText = onSendText,
+                            onSearchYouTube = onSearchYouTube,
+                            onSendUrl = onSendUrl,
+                            onSetSleepTimer = onSetSleepTimer,
+                            onOpenAddShortcut = { showAddShortcutDialog = true },
+                            onDeleteShortcut = onDeleteShortcut,
+                            onNavigateToMedia = onNavigateToMedia
+                        )
+                    }
+                }
             }
         }
     }
@@ -813,7 +1025,7 @@ private fun QuickControlPanel(
                     enabled = allControl,
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeMute, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.VolumeOff, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(Strings.t(lang, "Im lặng", "Mute"), maxLines = 1)
                 }

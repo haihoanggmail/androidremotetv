@@ -52,7 +52,43 @@ class AndroidTvRemoteClient(
     @Volatile private var tlsInfo = ""
     private val rxFields = java.util.Collections.synchronizedList(mutableListOf<Int>())
 
-    /** Mở TLS: thử TLS 1.2 trước (TV box cũ hay từ chối TLS 1.3 sau bắt tay), lỗi thì dùng mặc định. */
+    companion object {
+        fun isCertAuthError(e: Throwable): Boolean {
+            var cur: Throwable? = e
+            while (cur != null) {
+                val msg = cur.message.orEmpty()
+                if (cur is javax.net.ssl.SSLHandshakeException ||
+                    msg.contains("bad_certificate", true) ||
+                    msg.contains("certificate_unknown", true) ||
+                    msg.contains("sslv3_alert_certificate", true) ||
+                    msg.contains("unknown_ca", true) ||
+                    msg.contains("access_denied", true) ||
+                    msg.contains("certificate_required", true) ||
+                    msg.contains("Chứng chỉ TV đã thay đổi", true) ||
+                    msg.contains("handshake", true)
+                ) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
+
+        fun formatAuthError(e: Throwable): String {
+            var cur: Throwable? = e
+            while (cur != null) {
+                val msg = cur.message.orEmpty()
+                if (msg.startsWith("InvalidAuth:")) return msg
+                if (msg.contains("Chứng chỉ TV đã thay đổi", true)) {
+                    return "InvalidAuth: Chứng chỉ TV đã đổi, hãy ghép lại mã PIN"
+                }
+                cur = cur.cause
+            }
+            return "InvalidAuth: TV từ chối chứng chỉ TLS (chưa ghép nối). Hãy ghép nối mã PIN."
+        }
+    }
+
+    /** Mở TLS: thử TLS 1.2 trước (TV box cũ hay từ chối TLS 1.3 sau bắt tay), lỗi không phải do chứng chỉ thì thử mặc định. */
     private fun openTls(sslCtx: SSLContext, port: Int, timeoutMs: Int): SSLSocket {
         fun attempt(protocols: Array<String>?): SSLSocket {
             val sock = sslCtx.socketFactory.createSocket() as SSLSocket
@@ -67,7 +103,13 @@ class AndroidTvRemoteClient(
                 throw e
             }
         }
-        return try { attempt(arrayOf("TLSv1.2")) } catch (_: Exception) { attempt(null) }
+        return try {
+            attempt(arrayOf("TLSv1.2"))
+        } catch (e: Exception) {
+            // Peer already rejected our certificate; retrying with TLS 1.3 will only mask the real alert.
+            if (isCertAuthError(e)) throw e
+            attempt(null)
+        }
     }
 
     private var pairingSocket: SSLSocket? = null
@@ -147,6 +189,7 @@ class AndroidTvRemoteClient(
             socket.soTimeout = 10_000
             RemoteProto.writeFramedMessage(output, RemoteProto.buildPairingSecret(digest))
             verifyOkStatus(socket.inputStream, "PairingSecret")
+            CertUtils.savePinnedServerFingerprint(context, ip, serverCert)
         } finally {
             cancelPairing()
         }
@@ -172,11 +215,16 @@ class AndroidTvRemoteClient(
         disconnect()
         val id = CertUtils.loadOrCreateIdentity(context, ip)
         identity = id
-        val (sslCtx, _) = CertUtils.createSslContext(id)
+        val pinnedFp = CertUtils.loadPinnedServerFingerprint(context, ip)
+        val (sslCtx, peerCertHolder) = CertUtils.createSslContext(id, expectedServerFingerprint = pinnedFp)
         var socket: SSLSocket? = null
         try {
             val s = openTls(sslCtx, controlPort, 15_000)
             socket = s
+            // Backfill TOFU pin for devices paired on older versions before fingerprint pinning
+            if (pinnedFp.isNullOrBlank()) {
+                peerCertHolder[0]?.let { CertUtils.savePinnedServerFingerprint(context, ip, it) }
+            }
             val output = s.outputStream
             val input = s.inputStream
 
@@ -203,11 +251,11 @@ class AndroidTvRemoteClient(
         } catch (e: Exception) {
             try { socket?.close() } catch (_: Exception) {}
             val msg = e.message ?: e.javaClass.simpleName
-            val isAuth = msg.contains("bad_certificate", true) ||
-                msg.contains("certificate_unknown", true) ||
-                msg.contains("handshake", true) ||
-                e is javax.net.ssl.SSLHandshakeException
-            val errLabel = if (isAuth) "InvalidAuth: Chưa ghép nối, hãy bấm Ghép nối" else "${e.javaClass.simpleName}: $msg"
+            val errLabel = if (isCertAuthError(e)) {
+                formatAuthError(e)
+            } else {
+                "${e.javaClass.simpleName}: $msg"
+            }
             updateSnapshot(snapshot.copy(connected = false, error = errLabel))
             throw IllegalStateException(errLabel, e)
         }
@@ -228,13 +276,20 @@ class AndroidTvRemoteClient(
             } catch (e: Exception) {
                 android.util.Log.w("TvRemote", "Reader kết thúc", e)
                 if (controlSocket === socket) {
-                    val why = when (e) {
-                        is java.io.EOFException -> "TV đã đóng kết nối"
-                        else -> e.javaClass.simpleName
+                    if (isCertAuthError(e)) {
+                        try { socket.close() } catch (_: Exception) {}
+                        controlSocket = null
+                        controlOut = null
+                        updateSnapshot(snapshot.copy(connected = false, error = formatAuthError(e)))
+                    } else {
+                        val why = when (e) {
+                            is java.io.EOFException -> "TV đã đóng kết nối"
+                            else -> e.javaClass.simpleName
+                        }
+                        val secs = "%.1f".format(java.util.Locale.US, (System.currentTimeMillis() - connectedAtMs) / 1000.0)
+                        val rx = synchronized(rxFields) { rxFields.joinToString(",") }.ifEmpty { "không gói nào" }
+                        updateSnapshot(snapshot.copy(connected = false, error = "Mất kết nối: $why ($tlsInfo, sau ${secs}s, TV gửi: $rx)"))
                     }
-                    val secs = "%.1f".format(java.util.Locale.US, (System.currentTimeMillis() - connectedAtMs) / 1000.0)
-                    val rx = synchronized(rxFields) { rxFields.joinToString(",") }.ifEmpty { "không gói nào" }
-                    updateSnapshot(snapshot.copy(connected = false, error = "Mất kết nối: $why ($tlsInfo, sau ${secs}s, TV gửi: $rx)"))
                 }
             }
         }

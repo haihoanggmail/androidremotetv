@@ -9,17 +9,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -119,109 +125,93 @@ fun HachihiTopBar(
     val allConnected = selectedDevices.isNotEmpty() && selectedDevices.all {
         it.state == ConnectionState.CONNECTED || it.state == ConnectionState.CAST
     }
-    val chipLabel = when (selectedDevices.size) {
-        0 -> Strings.t(lang, "Chọn TV", "Select TV")
-        1 -> selectedDevices.first().name
-        else -> Strings.t(lang, "Nhóm ${selectedDevices.size} TV", "${selectedDevices.size} TVs")
+    val anyConnecting = selectedDevices.any {
+        it.state == ConnectionState.CONNECTING || it.state == ConnectionState.RECONNECTING || it.state == ConnectionState.PAIRING
+    }
+    val statusDotColor = when {
+        selectedDevices.isEmpty() -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.55f)
+        allConnected -> Color(0xFF4ADE80)
+        anyConnecting -> Color(0xFFFACC15)
+        else -> Color(0xFFF87171)
+    }
+    val statusLine = when (selectedDevices.size) {
+        0 -> Strings.t(lang, "Chưa chọn thiết bị", "No device selected")
+        1 -> {
+            val d = selectedDevices.first()
+            "${d.name} · ${Strings.stateLabel(lang, d.state)}"
+        }
+        else -> {
+            val ok = selectedDevices.count { it.state == ConnectionState.CONNECTED || it.state == ConnectionState.CAST }
+            Strings.t(lang, "Nhóm ${selectedDevices.size} TV ($ok đã nối)", "${selectedDevices.size} TVs ($ok connected)")
+        }
     }
 
     Surface(
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        shadowElevation = 3.dp,
+        shadowElevation = 2.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.hachihi_logo),
-                contentDescription = stringResource(R.string.cd_app_logo),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color.White)
-                    .padding(2.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "HACHIHI",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val verCtx = androidx.compose.ui.platform.LocalContext.current
-                val verName = androidx.compose.runtime.remember(verCtx) {
-                    com.hachihi.remote.update.UpdateChecker.currentVersion(verCtx).second
-                }
-                Text(
-                    text = "Smart Remote v$verName",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
-                    maxLines = 1
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .clickable(onClick = onTapDeviceChip)
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = !isRemoteScreen, onClick = onTapDeviceChip)
+                    .padding(vertical = 2.dp)
                     .testTag("top_device_chip")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    selectedDevices.isEmpty() -> Color.LightGray
-                                    allConnected -> Color(0xFF4ADE80)
-                                    else -> Color(0xFFF87171)
-                                }
-                            )
-                    )
-                    Spacer(Modifier.width(6.dp))
+                Image(
+                    painter = painterResource(id = R.drawable.hachihi_logo),
+                    contentDescription = stringResource(R.string.cd_app_logo),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color.White)
+                        .padding(2.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = chipLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        text = "HACHIHI Remote",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = statusLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
-            // Nút chiếu màn hình: luôn hiện ở mọi tab, bấm 1 lần là mở danh sách TV để chọn.
-            val castCtx = androidx.compose.ui.platform.LocalContext.current
-            IconButton(
-                onClick = {
-                    if (!com.hachihi.remote.mirror.ScreenMirror.openCastPicker(castCtx)) {
-                        android.widget.Toast.makeText(
-                            castCtx,
-                            Strings.t(lang, "Vuốt từ trên xuống, chọn Cast / Smart View / Phản chiếu màn hình", "Swipe down and tap Cast / Smart View / Screen mirroring"),
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    }
-                },
-                modifier = Modifier.testTag("cast_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Cast,
-                    contentDescription = Strings.t(lang, "Chiếu màn hình lên TV", "Mirror screen to TV"),
-                    tint = MaterialTheme.colorScheme.onPrimary
-                )
-            }
+            Spacer(Modifier.width(4.dp))
 
             Box {
                 IconButton(

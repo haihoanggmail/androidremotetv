@@ -1,4 +1,4 @@
-﻿param([switch]$Release)
+param([switch]$Release)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -61,9 +61,18 @@ if ($Release) {
     $apkR = Get-ChildItem "$proj\app\build\outputs\apk\release\*.apk" | Select-Object -First 1
     Copy-Item $aab.FullName "$out\app-release.aab" -Force
     Copy-Item $apkR.FullName "$out\app-release.apk" -Force
+    $apksigner = Get-ChildItem "$sdkDir\build-tools\*\apksigner.bat" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    if ($apksigner) {
+        Write-Host ">> Kiểm tra chữ ký APK bằng apksigner..."
+        & $apksigner.FullName verify --verbose "$out\app-release.apk"
+        if ($LASTEXITCODE -ne 0) { throw "APK release không vượt qua kiểm tra chữ ký apksigner." }
+    } else {
+        Write-Host "Lưu ý: Không tìm thấy build-tools/*/apksigner.bat để tự kiểm tra chữ ký." -ForegroundColor Yellow
+    }
     Write-Host "`nXONG:" -ForegroundColor Green
-    Write-Host " - Đăng Google Play (dùng file này): $out\app-release.aab"
-    Write-Host " - Cài thử / phát trực tiếp:         $out\app-release.apk"
+    Write-Host " - Đăng Google Play (khuyến nghị, tự chia ABI): $out\app-release.aab"
+    Write-Host " - Cài thử / phát trực tiếp (universal APK):    $out\app-release.apk"
+    Write-Host " - Mẹo: bật R8/minify nội bộ khi kiểm tra release bằng cờ -Pminify=true (hoặc isMinifyEnabled = true trên CI release)."
     Start-Process explorer.exe $out
     return
 }

@@ -31,6 +31,7 @@ class CastForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            onStopRequested?.invoke()
             releaseLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -125,6 +126,9 @@ class CastForegroundService : Service() {
         private const val NOTIFICATION_ID = 2471
         const val ACTION_STOP = "com.hachihi.remote.action.STOP_CAST_SERVICE"
         const val EXTRA_TITLE = "media_title"
+
+        @Volatile
+        var onStopRequested: (() -> Unit)? = null
 
         fun start(context: Context, title: String) {
             val intent = Intent(context, CastForegroundService::class.java).putExtra(EXTRA_TITLE, title)

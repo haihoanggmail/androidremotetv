@@ -46,12 +46,13 @@ import java.util.concurrent.ConcurrentHashMap
 class LanDiscoveryEngine(private val context: Context) {
 
     companion object {
-        val CORE_PORTS = listOf(6466, 6467, 8008, 8009, 4123, 8001, 8002, 3000, 3001, 8060)
-        val ALL_PORTS = CORE_PORTS + listOf(5555, 7000, 7100, 36669, 52323, 55000)
+        val CORE_PORTS = listOf(6466, 6467, 8008, 8009, 4123, 8001, 8002, 3000, 3001, 8060, 1925, 7345, 55000, 5555)
+        val ALL_PORTS = CORE_PORTS + listOf(80, 1926, 7000, 7100, 8080, 9000, 36669, 52323)
 
         val MDNS_TYPES = linkedMapOf(
             "_androidtvremote2._tcp." to "Android TV Remote v2",
             "_googlecast._tcp." to "Google Cast",
+            "_amzn-wplay._tcp." to "Fire TV",
             "_airplay._tcp." to "AirPlay",
             "_raop._tcp." to "RAOP",
             "_companion-link._tcp." to "Apple Companion",
@@ -142,7 +143,14 @@ class LanDiscoveryEngine(private val context: Context) {
                 val sug = DeviceCatalog.suggest(ports, emptyMap(), md?.name.orEmpty())
                 val mode = when {
                     6466 in ports || 6467 in ports || md?.services?.contains("Android TV Remote v2") == true -> DeviceMode.REMOTE
+                    8002 in ports || 8001 in ports -> DeviceMode.SAMSUNG
+                    3001 in ports || 3000 in ports -> DeviceMode.LG
+                    8060 in ports -> DeviceMode.ROKU
+                    1925 in ports || 1926 in ports -> DeviceMode.PHILIPS
+                    55000 in ports -> DeviceMode.PANASONIC
+                    7345 in ports || 9000 in ports -> DeviceMode.VIZIO
                     4123 in ports -> DeviceMode.TCL
+                    5555 in ports || md?.services?.contains("Fire TV") == true -> DeviceMode.ADB
                     8009 in ports || md?.services?.contains("Google Cast") == true -> DeviceMode.CAST
                     else -> null
                 }
@@ -171,12 +179,12 @@ class LanDiscoveryEngine(private val context: Context) {
                 val ssdpJob = if (localHosts.isNotEmpty()) async { runSsdpMulticast(localSet, ssdpHits) } else null
                 val routedJob = if (extraHosts.isNotEmpty()) async { runSsdpRouted(extraHosts, ssdpHits) } else null
 
-                val tcpSem = Semaphore(96)
+                val tcpSem = Semaphore(64)
                 val localSweepJob = async {
                     localHosts.chunked(32).forEach { chunk ->
                         chunk.map { ip ->
                             async {
-                                val found = scanHostPorts(ip, tcpSem, timeoutMs = 450)
+                                val found = scanHostPorts(ip, tcpSem, timeoutMs = 350)
                                 if (found.isNotEmpty()) openPorts[ip] = found
                                 scannedCounter.incrementAndGet()
                             }
@@ -650,7 +658,71 @@ class LanDiscoveryEngine(private val context: Context) {
                 )
             }
         }
+        if (80 in ports) {
+            val raw = readSameHostGet("http://$ip/sony/system", ip)
+            val body = if (raw.isNotBlank()) raw else postJsonSameHost("http://$ip/sony/system", ip, """{"method":"getInterfaceInformation","id":1,"params":[],"version":"1.0"}""")
+            if (body.contains("BRAVIA", ignoreCase = true) || body.contains("sony", ignoreCase = true)) {
+                val model = runCatching {
+                    JSONObject(body).optJSONArray("result")?.optJSONObject(0)?.optString("modelName").orEmpty()
+                }.getOrDefault("")
+                out.add(HttpFingerprint(protocol = "Sony Bravia IP", brand = "Sony", model = model, displaySupported = true))
+            }
+        }
+        if (1925 in ports) {
+            val raw = readSameHostGet("http://$ip:1925/6/system", ip)
+                .ifEmpty { readSameHostGet("http://$ip:1925/1/system", ip) }
+            if (raw.contains("name") || raw.contains("model")) {
+                runCatching {
+                    val j = JSONObject(raw)
+                    out.add(
+                        HttpFingerprint(
+                            protocol = "Philips JointSpace",
+                            brand = "Philips",
+                            model = j.optString("model").take(120),
+                            name = j.optString("name").take(120),
+                            displaySupported = true
+                        )
+                    )
+                }
+            }
+        }
+        if (55000 in ports) {
+            val raw = readSameHostGet("http://$ip:55000/nrc/ddd.xml", ip)
+            if (raw.contains("Panasonic", ignoreCase = true) || raw.contains("Viera", ignoreCase = true)) {
+                val u = parseUpnpXml(raw)
+                out.add(
+                    HttpFingerprint(
+                        protocol = "Panasonic Viera",
+                        brand = "Panasonic",
+                        model = u["modelName"].orEmpty(),
+                        name = u["friendlyName"].orEmpty(),
+                        displaySupported = true
+                    )
+                )
+            }
+        }
         return out
+    }
+
+    private fun postJsonSameHost(urlStr: String, ip: String, jsonBody: String): String {
+        if (!isSafeLocation(urlStr, ip)) return ""
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1200
+                readTimeout = 1200
+                instanceFollowRedirects = false
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return ""
+                conn.inputStream.use { it.readBytesLimit(16_384) }.toString(Charsets.UTF_8)
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) { "" }
     }
 
     private fun hasMediaHint(upnp: Map<String, String>): Boolean {
@@ -758,12 +830,26 @@ class LanDiscoveryEngine(private val context: Context) {
         if (kind == "non_tv") suggestion = null
 
         val reportedMacs = fps.mapNotNull { it.reportedMac.ifEmpty { null } }.distinct().sorted()
-        val mac = if (reportedMacs.size == 1) reportedMacs.first() else ""
-        val macSource = if (mac.isNotEmpty()) "device_api" else ""
+        val arpMac = if (reportedMacs.isEmpty()) LanUtils.readArpMac(ip) else ""
+        val mac = when {
+            reportedMacs.size == 1 -> reportedMacs.first()
+            arpMac.isNotEmpty() -> arpMac
+            else -> ""
+        }
+        val macSource = when {
+            reportedMacs.size == 1 -> "device_api"
+            arpMac.isNotEmpty() -> "arp"
+            else -> ""
+        }
+        val ouiVendor = LanUtils.lookupVendorByMac(mac)
+        val resolvedBrand = brand.ifEmpty { ouiVendor }
+        val resolvedHint = hint.ifEmpty { ouiVendor }
 
         val sources = mutableListOf<String>()
         if (ports.isNotEmpty()) sources.add("TCP")
         if (reportedMacs.isNotEmpty()) sources.add("MAC do API báo")
+        if (arpMac.isNotEmpty()) sources.add("ARP MAC")
+        if (ouiVendor.isNotEmpty()) sources.add("OUI: $ouiVendor")
         services.sorted().forEach { sources.add("mDNS: $it") }
         if (hadSsdp || upnp.isNotEmpty()) sources.add("SSDP/UPnP")
         if (upnp["dial"] == "true") sources.add("DIAL")
@@ -771,18 +857,22 @@ class LanDiscoveryEngine(private val context: Context) {
         if (7000 in pSet || 7100 in pSet) sources.add("AirPlay (TCP)")
         proofs.sorted().forEach { sources.add("HTTP: $it") }
 
-        // Ưu tiên điều khiển được (Android TV Remote v2) hơn Cast: thiết bị có Remote v2 luôn dùng chế độ REMOTE.
+        // Ưu tiên điều khiển được (Android TV Remote v2) hơn Cast; hỗ trợ toàn bộ driver đã đấu nối.
         val hasRemoteV2 = "Android TV Remote v2" in services || (6466 in pSet && 6467 in pSet)
+        val supportedDrivers = setOf("remote", "tcl", "cast", "samsung", "lg", "roku", "sony", "adb", "philips", "panasonic", "vizio")
         val driverMode = if (kind != "non_tv") {
-            if (hasRemoteV2) DeviceMode.REMOTE
-            else suggestion?.item?.driver?.let {
-                if (it in setOf("remote", "tcl", "cast")) DeviceMode.fromId(it) else null
+            when {
+                hasRemoteV2 -> DeviceMode.REMOTE
+                "Fire TV" in services && 5555 in pSet -> DeviceMode.ADB
+                else -> suggestion?.item?.driver?.let {
+                    if (it in supportedDrivers) DeviceMode.fromId(it) else null
+                }
             }
         } else null
 
         val finalName = rawName.ifEmpty {
             model.ifEmpty {
-                "${brand.ifEmpty { suggestion?.item?.brand ?: "Thiết bị" }} ${ip.substringAfterLast('.')}"
+                "${resolvedBrand.ifEmpty { suggestion?.item?.brand ?: "Thiết bị" }} ${ip.substringAfterLast('.')}"
             }
         }.take(80)
 
@@ -791,8 +881,8 @@ class LanDiscoveryEngine(private val context: Context) {
         return DiscoveredDevice(
             ip = ip,
             name = finalName,
-            brand = brand,
-            brandHint = hint,
+            brand = resolvedBrand,
+            brandHint = resolvedHint,
             model = model,
             ports = ports,
             mode = driverMode,

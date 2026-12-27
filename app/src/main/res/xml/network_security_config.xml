@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        LAN discovery/control (SSDP/UPnP/DIAL/Roku/Samsung HTTP/local media cast server)
+        communicates with private RFC1918 IPv4 addresses verified in app code (LanUtils.isPrivateIpv4).
+        Android's XML config does not support CIDR wildcards (192.168.0.0/16), so external
+        hosts below explicitly deny cleartext traffic and UpdateChecker enforces https://.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">raw.githubusercontent.com</domain>
+        <domain includeSubdomains="true">play.google.com</domain>
+        <domain includeSubdomains="true">docs.google.com</domain>
+        <domain includeSubdomains="true">forms.gle</domain>
+        <domain includeSubdomains="true">google.com</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">hachihi.vn</domain>
+    </domain-config>
+</network-security-config>

@@ -7,7 +7,11 @@ enum class DeviceMode(val id: String, val defaultPort: Int, val displayLabel: St
     SAMSUNG("samsung", 8002, "Samsung Tizen"),
     LG("lg", 3001, "LG webOS"),
     ROKU("roku", 8060, "Roku"),
-    SONY("sony", 80, "Sony Bravia");
+    SONY("sony", 80, "Sony Bravia"),
+    ADB("adb", 5555, "ADB over Wi-Fi"),
+    PHILIPS("philips", 1925, "Philips JointSpace"),
+    PANASONIC("panasonic", 55000, "Panasonic Viera"),
+    VIZIO("vizio", 7345, "Vizio SmartCast");
 
     companion object {
         fun fromId(id: String): DeviceMode = entries.firstOrNull { it.id == id } ?: REMOTE
@@ -80,7 +84,8 @@ data class TvDevice(
     val volumeLevel: Int = 0,
     val volumeMax: Int = 0,
     val isMuted: Boolean = false,
-    val pairSecondsLeft: Int = 0
+    val pairSecondsLeft: Int = 0,
+    val mac: String = ""
 )
 
 data class CatalogItem(
@@ -242,7 +247,8 @@ data class AppPreferences(
     val selectedIds: List<Int> = emptyList(),
     val favoriteIds: List<Int> = emptyList(),
     val imageSlideSeconds: Int = 10,
-    val repeatQueue: Boolean = false
+    val repeatQueue: Boolean = false,
+    val hapticsEnabled: Boolean = true
 )
 
 

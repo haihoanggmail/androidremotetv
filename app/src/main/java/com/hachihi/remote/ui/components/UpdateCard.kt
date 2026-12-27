@@ -93,15 +93,19 @@ fun UpdateCard(lang: AppLang) {
     }
 }
 
-/** Mở ứng dụng email với tiêu đề + thông tin máy điền sẵn (giúp bạn tái hiện lỗi). */
+/** Mở Google Form góp ý (nếu đã cấu hình) hoặc ứng dụng email với thông tin máy điền sẵn. */
 fun openFeedback(context: Context, lang: AppLang) {
+    if (Strings.FEEDBACK_URL.startsWith("https://")) {
+        val formIntent = Intent(Intent.ACTION_VIEW, Uri.parse(Strings.FEEDBACK_URL))
+        if (runCatching { context.startActivity(formIntent) }.isSuccess) return
+    }
     val (code, name) = UpdateChecker.currentVersion(context)
     val body = Strings.t(lang, "Mô tả vấn đề / góp ý:\n\n\n", "Describe the issue / feedback:\n\n\n") +
         "—\nApp: $name ($code)\nAndroid: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\nDevice: ${Build.MANUFACTURER} ${Build.MODEL}"
     val intent = Intent(Intent.ACTION_SENDTO).apply {
         data = Uri.parse("mailto:")
         putExtra(Intent.EXTRA_EMAIL, arrayOf(Strings.SUPPORT_EMAIL))
-        putExtra(Intent.EXTRA_SUBJECT, Strings.t(lang, "Góp ý / Báo lỗi - Smart Remote", "Feedback / Bug report - Smart Remote"))
+        putExtra(Intent.EXTRA_SUBJECT, Strings.t(lang, "Góp ý / Báo lỗi - HACHIHI Remote", "Feedback / Bug report - HACHIHI Remote"))
         putExtra(Intent.EXTRA_TEXT, body)
     }
     runCatching { context.startActivity(intent) }

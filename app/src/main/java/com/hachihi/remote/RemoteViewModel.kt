@@ -34,9 +34,13 @@ import com.hachihi.remote.data.TclDiagnosticReport
 import com.hachihi.remote.data.TclKeyStatus
 import com.hachihi.remote.data.ThemeMode
 import com.hachihi.remote.data.TvDevice
+import com.hachihi.remote.ir.IrBlasterController
+import com.hachihi.remote.ir.IrProfile
+import com.hachihi.remote.network.AdbWifiClient
 import com.hachihi.remote.network.AndroidTvRemoteClient
 import com.hachihi.remote.network.CastForegroundService
 import com.hachihi.remote.network.CastMediaClient
+import com.hachihi.remote.network.CertUtils
 import com.hachihi.remote.network.LanDiscoveryEngine
 import com.hachihi.remote.network.LocalMediaServer
 import com.hachihi.remote.network.TclLegacyDriver
@@ -102,13 +106,17 @@ data class MainUiState(
     val tclKeyStatuses: List<TclKeyStatus> = emptyList(),
     val tclDiagReport: TclDiagnosticReport? = null,
     val tclLabOutput: String = "",
-    val tclDiagBusy: Boolean = false
+    val tclDiagBusy: Boolean = false,
+    // IR Blaster (hardware phones only)
+    val hasIrEmitter: Boolean = false,
+    val irProfile: IrProfile = IrProfile.SAMSUNG
 )
 
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
     private val db = LocalDatabase(application)
     private val discovery = LanDiscoveryEngine(application)
     private val mediaServer = LocalMediaServer(application)
+    private val irBlaster = IrBlasterController(application)
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -125,7 +133,18 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     init {
         loadInitialData()
         startBackgroundLoops()
-        connectSavedDevicesOnce()
+        CastForegroundService.onStopRequested = {
+            viewModelScope.launch {
+                castQueueJob?.cancel()
+                _uiState.update { it.copy(currentCastItemId = null) }
+                controlCast("stop")
+            }
+        }
+        if (_uiState.value.devices.isEmpty() && _uiState.value.primaryLocalIp.isNotBlank()) {
+            scanNetwork(includeExtra = false)
+        } else {
+            connectSavedDevicesOnce()
+        }
         ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
     }
 
@@ -152,6 +171,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 prefs = prefs.copy(selectedIds = validSel),
                 devices = devices,
                 groups = db.getGroups(),
+                hasIrEmitter = irBlaster.hasIrEmitter(),
                 shortcuts = db.getShortcuts(),
                 schedules = db.getSchedules(),
                 channels = db.getChannels(),
@@ -327,6 +347,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     fun updateSkin(skin: RemoteSkin) = updatePrefs { it.copy(remoteSkin = skin) }
     fun updateLayout(layout: RemoteLayout) = updatePrefs { it.copy(remoteLayout = layout) }
     fun toggleTouchpad() = updatePrefs { it.copy(touchpadMode = !it.touchpadMode) }
+    fun toggleHaptics() = updatePrefs { it.copy(hapticsEnabled = !it.hapticsEnabled) }
     fun toggleRemoteOnly(enable: Boolean) { _uiState.update { it.copy(remoteOnlyMode = enable) } }
     fun setGroupMode(enable: Boolean) {
         _uiState.update { state ->
@@ -439,20 +460,27 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         ip: String,
         mode: DeviceMode,
         port: Int,
-        autoConnectAndPair: Boolean = false
+        autoConnectAndPair: Boolean = false,
+        mac: String = ""
     ): Boolean {
         val cleanIp = ip.trim()
+        val cleanMac = LanUtils.normalizeMac(mac)
         if (!LanUtils.isPrivateIpv4(cleanIp)) {
             showToast(Strings.t(_uiState.value.prefs.lang, "Chỉ hỗ trợ IPv4 LAN riêng (10.x, 172.16-31.x, 192.168.x)", "Only private RFC1918 IPv4 allowed"))
             return false
         }
         return try {
             val saved = if (editId != null) {
+                val oldIp = _uiState.value.devices.firstOrNull { it.id == editId }?.ip
                 disconnectDevice(editId)
-                db.updateDevice(editId, name, cleanIp, mode, port)
-                TvDevice(editId, name.trim().ifEmpty { "Thiết bị" }, cleanIp, mode, port)
+                if (!oldIp.isNullOrBlank() && oldIp != cleanIp && mode == DeviceMode.REMOTE) {
+                    CertUtils.copyIdentity(getApplication(), oldIp, cleanIp)
+                }
+                db.updateDevice(editId, name, cleanIp, mode, port, mac = if (mac.isNotBlank()) cleanMac else null)
+                val existingMac = _uiState.value.devices.firstOrNull { it.id == editId }?.mac.orEmpty()
+                TvDevice(editId, name.trim().ifEmpty { "Thiết bị" }, cleanIp, mode, port, mac = cleanMac.ifEmpty { existingMac })
             } else {
-                db.upsertDevice(name, cleanIp, mode, port)
+                db.upsertDevice(name, cleanIp, mode, port, mac = cleanMac)
             }
             reloadDevicesPreservingState()
             if (autoConnectAndPair) {
@@ -484,7 +512,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             // Chỉ dùng cổng của gợi ý khi gợi ý cùng giao thức; tránh REMOTE bị gán cổng Cast 8009.
             val port = if (sugg != null && sugg.driver == mode.id) sugg.defaultPort else mode.defaultPort
             try {
-                val dev = db.upsertDevice(d.name, d.ip, mode, port)
+                val dev = db.upsertDevice(d.name, d.ip, mode, port, mac = d.mac)
                 addedIds.add(dev.id)
             } catch (_: Exception) {}
         }
@@ -493,7 +521,15 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             selectIds(addedIds, enableGroupMode = addedIds.size > 1)
             showToast("✓ Đã thêm ${addedIds.size} thiết bị")
             addedIds.forEach { id ->
-                viewModelScope.launch { connectDeviceInternal(id, force = false, silent = true) }
+                viewModelScope.launch {
+                    val ok = connectDeviceInternal(id, force = false, silent = true)
+                    val dev = _uiState.value.devices.firstOrNull { it.id == id }
+                    if (!ok && addedIds.size == 1 && dev != null &&
+                        dev.mode == DeviceMode.REMOTE && dev.error.startsWith("InvalidAuth")
+                    ) {
+                        startPairing(id)
+                    }
+                }
             }
         }
     }
@@ -540,6 +576,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 brandSessions.drop(id)
                 val r = brandSessions.ensure(id, dev.ip, brand)
                 return if (r is BrandResult.Ok) {
+                    captureMacIfMissing(id, dev.ip, dev.mac)
                     updateDeviceInState(id) { it.copy(state = ConnectionState.CONNECTED, statusText = brand.label, error = "") }
                     if (!silent) showToast("✓ ${dev.name}: Đã kết nối ${brand.label}")
                     true
@@ -551,9 +588,26 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            if (dev.mode == DeviceMode.ADB) {
+                val adb = AdbWifiClient(getApplication(), dev.ip, dev.port)
+                val res = adb.probe()
+                return if (res.isSuccess) {
+                    captureMacIfMissing(id, dev.ip, dev.mac)
+                    updateDeviceInState(id) { it.copy(state = ConnectionState.CONNECTED, statusText = "ADB TCP", error = "") }
+                    if (!silent) showToast("✓ ${dev.name}: Đã kết nối ADB Wi-Fi")
+                    true
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Không kết nối được ADB (cổng ${dev.port})"
+                    updateDeviceInState(id) { it.copy(state = ConnectionState.ERROR, error = err) }
+                    if (!silent) showToast("✗ ${dev.name}: $err")
+                    false
+                }
+            }
+
             if (dev.mode == DeviceMode.TCL) {
                 val (status, ms) = TclLegacyDriver.probePort(dev.ip, dev.port, 2500)
                 return if (status == "MỞ") {
+                    captureMacIfMissing(id, dev.ip, dev.mac)
                     updateDeviceInState(id) {
                         it.copy(state = ConnectionState.CONNECTED, statusText = "TCL ${ms ?: 0}ms", error = "")
                     }
@@ -574,6 +628,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     cur.copy(
                         state = when {
                             snap.connected -> ConnectionState.CONNECTED
+                            snap.error.startsWith("InvalidAuth") -> ConnectionState.ERROR
                             snap.error.startsWith("Mất kết nối") -> ConnectionState.OFFLINE
                             else -> cur.state
                         },
@@ -586,7 +641,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 // Tự kết nối lại khi TV đóng kết nối / mạng chập chờn (tối đa 4 lần, giãn dần).
+                // KHÔNG tự reconnect khi lỗi chứng chỉ (InvalidAuth) — cần ghép nối mã PIN.
                 if (snap.connected) {
+                    reconnectTries.remove(id)
+                } else if (snap.error.startsWith("InvalidAuth")) {
+                    reconnectJobs.remove(id)?.cancel()
                     reconnectTries.remove(id)
                 } else if (snap.error.startsWith("Mất kết nối")) {
                     scheduleReconnect(id)
@@ -594,6 +653,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             }
             client.connect()
             remoteClients[id] = client
+            captureMacIfMissing(id, dev.ip, dev.mac)
             updateDeviceInState(id) { it.copy(state = ConnectionState.CONNECTED, statusText = "Remote v2", error = "") }
             if (!silent) showToast("✓ ${dev.name}: Đã kết nối Remote v2")
             return true
@@ -656,6 +716,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 client.finishPairing(code)
                 cancelPairing(deviceId)
+                // Give TV box firmware a moment to flush the newly paired client certificate before mTLS connect.
+                delay(300L)
                 val ok = connectDeviceInternal(deviceId, force = true, silent = false)
                 if (ok) showToast("✓ Đã ghép nối và kết nối")
             } catch (e: Exception) {
@@ -698,9 +760,66 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     private val brandSessions by lazy { BrandSessions(getApplication<Application>()) }
 
+    private fun captureMacIfMissing(id: Int, ip: String, currentMac: String) {
+        if (currentMac.isNotBlank()) return
+        val arp = LanUtils.readArpMac(ip)
+        if (arp.isNotEmpty()) {
+            db.updateDeviceMac(id, arp)
+            updateDeviceInState(id) { it.copy(mac = arp) }
+        }
+    }
+
+    fun saveBrandCredential(deviceId: Int, value: String) {
+        brandSessions.saveCredential(deviceId, value)
+        showToast(Strings.t(_uiState.value.prefs.lang, "✓ Đã lưu khóa xác thực", "✓ Saved auth credential"))
+        connectDevices(listOf(deviceId), force = true)
+    }
+
+    fun wakeDevice(deviceId: Int) {
+        val dev = _uiState.value.devices.firstOrNull { it.id == deviceId } ?: return
+        if (dev.mac.isBlank()) {
+            showToast(Strings.t(_uiState.value.prefs.lang, "Chưa có địa chỉ MAC của TV (sửa thiết bị để nhập MAC)", "No MAC address saved for this TV"))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = LanUtils.sendWakeOnLan(dev.mac, dev.ip)
+            db.addLog(dev.name, "WOL", if (ok) "Đã gửi Magic Packet" else "Lỗi gửi WoL")
+            showToast(
+                if (ok) "✓ ${dev.name}: Đã gửi tín hiệu bật TV (Wake-on-LAN)"
+                else "✗ ${dev.name}: Không gửi được Wake-on-LAN"
+            )
+            refreshLogs()
+        }
+    }
+
+    fun setIrProfile(profile: IrProfile) {
+        _uiState.update { it.copy(irProfile = profile) }
+    }
+
+    fun sendIrKey(keyName: String) {
+        if (!checkParentalUnlocked()) return
+        pulseIrLed()
+        val res = irBlaster.sendKey(_uiState.value.irProfile, keyName)
+        res.onSuccess { msg -> showToast("✓ $msg") }
+            .onFailure { err -> showToast("✗ ${err.message}") }
+    }
+
     private suspend fun sendKeyToDevice(id: Int, keyName: String): Triple<String, Boolean, String> {
         val dev = _uiState.value.devices.firstOrNull { it.id == id } ?: return Triple("#$id", false, "Không tìm thấy")
         if (!LanUtils.isPrivateIpv4(dev.ip)) return Triple(dev.name, false, "IP ngoài LAN")
+
+        // Nếu TV đang offline/lỗi (không phải lỗi chứng chỉ InvalidAuth) mà người dùng bấm Nguồn và có lưu MAC -> tự bắn gói Wake-on-LAN.
+        if (keyName == "POWER" && dev.mac.isNotBlank() &&
+            (dev.state == ConnectionState.OFFLINE || (dev.state == ConnectionState.ERROR && !dev.error.startsWith("InvalidAuth")))
+        ) {
+            val wolOk = withContext(Dispatchers.IO) { LanUtils.sendWakeOnLan(dev.mac, dev.ip) }
+            if (wolOk) {
+                val msg = "Đã gửi tín hiệu bật TV (Wake-on-LAN)"
+                db.addLog(dev.name, "WOL_POWER", msg)
+                return Triple(dev.name, true, msg)
+            }
+        }
+
         BrandSessions.brandOf(dev.mode)?.let { brand ->
             val c = brandSessions.ensure(id, dev.ip, brand)
             if (c !is BrandResult.Ok) {
@@ -718,7 +837,20 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
         val keyCode = DeviceCatalog.ANDROID_KEYS[keyName] ?: return Triple(dev.name, false, "Phím không hợp lệ")
         return try {
-            if (dev.mode == DeviceMode.TCL) {
+            if (dev.mode == DeviceMode.ADB) {
+                val res = AdbWifiClient(getApplication(), dev.ip, dev.port).sendKeyEvent(keyCode)
+                if (res.isSuccess) {
+                    updateDeviceInState(id) { it.copy(state = ConnectionState.CONNECTED, error = "") }
+                    val msg = "Đã gửi qua ADB"
+                    db.addLog(dev.name, keyName, msg)
+                    Triple(dev.name, true, msg)
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Lỗi ADB"
+                    updateDeviceInState(id) { it.copy(state = ConnectionState.ERROR, error = err) }
+                    db.addLog(dev.name, keyName, err)
+                    Triple(dev.name, false, err)
+                }
+            } else if (dev.mode == DeviceMode.TCL) {
                 TclLegacyDriver.sendMappedKey(dev.ip, dev.port, keyName)
                 updateDeviceInState(id) { it.copy(state = ConnectionState.CONNECTED, error = "") }
                 val msg = "Đã gửi (TCL không báo xác nhận)"
@@ -734,6 +866,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     if (!ok) {
                         val err = _uiState.value.devices.firstOrNull { it.id == id }?.error.orEmpty()
                         db.addLog(dev.name, keyName, err)
+                        if (err.startsWith("InvalidAuth")) {
+                            reconnectJobs.remove(id)?.cancel()
+                            reconnectTries.remove(id)
+                            startPairing(id)
+                        }
                         return Triple(dev.name, false, err)
                     }
                     client = remoteClients[id]
@@ -742,6 +879,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     if (appLink != null) client!!.launchApp(appLink) else client!!.sendKey(keyCode)
                 } catch (first: Exception) {
+                    if (AndroidTvRemoteClient.isCertAuthError(first) || first.message.orEmpty().startsWith("InvalidAuth")) {
+                        throw first
+                    }
                     // Socket cũ đã chết: kết nối lại 1 lần rồi gửi lại.
                     if (!connectDeviceInternal(id, force = true, silent = true)) throw first
                     val c2 = remoteClients[id]!!
@@ -754,9 +894,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 Triple(dev.name, false, "Thiết bị Cast chỉ phát media")
             }
         } catch (e: Exception) {
-            val msg = e.message ?: e.javaClass.simpleName
+            val isCertErr = dev.mode == DeviceMode.REMOTE &&
+                (AndroidTvRemoteClient.isCertAuthError(e) || e.message.orEmpty().startsWith("InvalidAuth"))
+            val msg = if (isCertErr) AndroidTvRemoteClient.formatAuthError(e) else (e.message ?: e.javaClass.simpleName)
             updateDeviceInState(id) { it.copy(state = ConnectionState.ERROR, error = msg) }
             db.addLog(dev.name, keyName, msg)
+            if (isCertErr) {
+                reconnectJobs.remove(id)?.cancel()
+                reconnectTries.remove(id)
+                startPairing(id)
+            }
             Triple(dev.name, false, msg)
         }
     }
@@ -810,7 +957,13 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 db.addLog(dev.name, action, "Đã gửi")
                 Triple(dev.name, true, "Đã gửi")
             } catch (e: Exception) {
-                val msg = e.message ?: e.javaClass.simpleName
+                val isCertErr = AndroidTvRemoteClient.isCertAuthError(e) || e.message.orEmpty().startsWith("InvalidAuth")
+                val msg = if (isCertErr) AndroidTvRemoteClient.formatAuthError(e) else (e.message ?: e.javaClass.simpleName)
+                if (isCertErr) {
+                    reconnectJobs.remove(id)?.cancel()
+                    reconnectTries.remove(id)
+                    updateDeviceInState(id) { it.copy(state = ConnectionState.ERROR, error = msg) }
+                }
                 db.addLog(dev.name, action, msg)
                 Triple(dev.name, false, msg)
             }
@@ -1235,29 +1388,52 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             var idx = startIndex
-            while (idx in _uiState.value.castQueue.indices) {
-                val item = _uiState.value.castQueue[idx]
-                CastForegroundService.start(getApplication(), item.name)
-                _uiState.update { it.copy(currentCastItemId = item.id, castMessage = "Đang gửi: ${item.name}") }
-                val token = mediaServer.registerUri(Uri.parse(item.uriString), item.mimeType)
-                val url = "http://$phoneIp:$port/media/$token"
-                val results = ids.map { id ->
-                    val d = _uiState.value.devices.firstOrNull { it.id == id } ?: return@map "#$id: lỗi"
-                    try {
-                        val res = CastMediaClient.castMedia(d.ip, 8009, url, item.mimeType, item.name)
-                        "✓ ${d.name}: $res"
-                    } catch (e: Exception) {
-                        "✗ ${d.name}: ${e.message}"
+            var keepService = false
+            try {
+                while (idx in _uiState.value.castQueue.indices) {
+                    val item = _uiState.value.castQueue[idx]
+                    CastForegroundService.start(getApplication(), item.name)
+                    _uiState.update { it.copy(currentCastItemId = item.id, castMessage = "Đang gửi: ${item.name}") }
+                    val token = mediaServer.registerUri(Uri.parse(item.uriString), item.mimeType)
+                    val url = "http://$phoneIp:$port/media/$token"
+                    var anySuccess = false
+                    val results = ids.map { id ->
+                        val d = _uiState.value.devices.firstOrNull { it.id == id } ?: return@map "#$id: lỗi"
+                        try {
+                            val res = CastMediaClient.castMedia(d.ip, 8009, url, item.mimeType, item.name)
+                            anySuccess = true
+                            "✓ ${d.name}: $res"
+                        } catch (e: Exception) {
+                            "✗ ${d.name}: ${e.message}"
+                        }
+                    }
+                    _uiState.update { it.copy(castMessage = results.joinToString(" | ")) }
+                    if (!anySuccess) {
+                        keepService = false
+                        break
+                    }
+                    if (item.isImage) {
+                        keepService = true
+                        delay(_uiState.value.prefs.imageSlideSeconds * 1000L)
+                    } else {
+                        keepService = true
+                        break
+                    }
+                    idx++
+                    if (idx >= _uiState.value.castQueue.size) {
+                        if (_uiState.value.prefs.repeatQueue) {
+                            idx = 0
+                        } else {
+                            keepService = false
+                            break
+                        }
                     }
                 }
-                _uiState.update { it.copy(castMessage = results.joinToString(" | ")) }
-                if (item.isImage) {
-                    delay(_uiState.value.prefs.imageSlideSeconds * 1000L)
-                } else {
-                    break
+            } finally {
+                if (!keepService) {
+                    CastForegroundService.stop(getApplication())
+                    _uiState.update { it.copy(currentCastItemId = null) }
                 }
-                idx++
-                if (idx >= _uiState.value.castQueue.size && _uiState.value.prefs.repeatQueue) idx = 0
             }
         }
     }
@@ -1448,6 +1624,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         scanJob?.cancel()
+        CastForegroundService.onStopRequested = null
         CastForegroundService.stop(getApplication())
         remoteClients.values.forEach { it.disconnect(); it.cancelPairing() }
         mediaServer.stop()

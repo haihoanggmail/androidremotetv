@@ -13,7 +13,7 @@ class LgDriver(private val ip: String) : BrandDriver {
     override val brand = Brand.LG
     private var main: WebSocket? = null
     private var pointer: WebSocket? = null
-    private val pointerPath = CompletableDeferred<String?>()
+    private var pointerPath: CompletableDeferred<String?> = CompletableDeferred()
 
     override suspend fun connect(credential: String?): BrandResult {
         for (url in listOf("wss://$ip:3001", "ws://$ip:3000")) {
@@ -25,6 +25,8 @@ class LgDriver(private val ip: String) : BrandDriver {
 
     private suspend fun tryConnect(url: String, key: String?): BrandResult {
         val done = CompletableDeferred<BrandResult>()
+        val ptrDeferred = CompletableDeferred<String?>()
+        pointerPath = ptrDeferred
         val ws = LanHttp.client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val payload = JSONObject().put("forcePairing", false).put("pairingType", "PROMPT")
@@ -39,9 +41,9 @@ class LgDriver(private val ip: String) : BrandDriver {
                 val p = j.optJSONObject("payload")
                 when (j.optString("type")) {
                     "registered" -> done.complete(BrandResult.Ok(p?.optString("client-key")))
-                    "error" -> if (j.optString("id") == "ptr") pointerPath.complete(null)
+                    "error" -> if (j.optString("id") == "ptr") ptrDeferred.complete(null)
                 }
-                if (j.optString("id") == "ptr" && p?.has("socketPath") == true) pointerPath.complete(p.getString("socketPath"))
+                if (j.optString("id") == "ptr" && p?.has("socketPath") == true) ptrDeferred.complete(p.getString("socketPath"))
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 done.complete(BrandResult.Fail(t.message ?: "lỗi"))
@@ -50,14 +52,14 @@ class LgDriver(private val ip: String) : BrandDriver {
         // Chờ tối đa 30s để người dùng bấm Chấp nhận trên TV.
         val first = withTimeoutOrNull(30_000) { done.await() }
             ?: BrandResult.NeedsUserAction("Hãy chấp nhận kết nối trên màn hình TV")
-        if (first is BrandResult.Ok) { main = ws; openPointer(ws) } else ws.close(1000, null)
+        if (first is BrandResult.Ok) { main = ws; openPointer(ws, ptrDeferred) } else ws.close(1000, null)
         return first
     }
 
-    private suspend fun openPointer(ws: WebSocket) {
+    private suspend fun openPointer(ws: WebSocket, ptrDeferred: CompletableDeferred<String?>) {
         ws.send(JSONObject().put("type", "request").put("id", "ptr")
             .put("uri", "ssap://com.webos.service.networkinput/getPointerInputSocket").toString())
-        val path = withTimeoutOrNull(4_000) { pointerPath.await() } ?: return
+        val path = withTimeoutOrNull(4_000) { ptrDeferred.await() } ?: return
         pointer = LanHttp.client.newWebSocket(Request.Builder().url(path).build(), object : WebSocketListener() {})
     }
 

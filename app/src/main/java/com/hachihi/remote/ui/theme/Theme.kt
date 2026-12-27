@@ -1,5 +1,6 @@
 package com.hachihi.remote.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -8,8 +9,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import com.hachihi.remote.data.ThemeMode
 import java.util.Calendar
 
@@ -19,12 +23,17 @@ private val DayScheme: ColorScheme = lightColorScheme(
     primaryContainer = DayPrimaryContainer,
     onPrimaryContainer = DayOnPrimaryContainer,
     secondary = DaySecondary,
+    secondaryContainer = DaySecondaryContainer,
+    onSecondaryContainer = DayOnSecondaryContainer,
     background = DayBackground,
     onBackground = DayOnSurface,
     surface = DaySurface,
     onSurface = DayOnSurface,
     surfaceVariant = DaySurfaceVariant,
     onSurfaceVariant = DayOnSurfaceVariant,
+    surfaceContainer = DaySurfaceContainer,
+    surfaceContainerLow = DaySurface,
+    surfaceContainerHigh = DaySurfaceVariant,
     outline = DayOutline,
     outlineVariant = DayOutline
 )
@@ -35,12 +44,17 @@ private val NightScheme: ColorScheme = darkColorScheme(
     primaryContainer = NightPrimaryContainer,
     onPrimaryContainer = NightOnPrimaryContainer,
     secondary = NightSecondary,
+    secondaryContainer = NightSecondaryContainer,
+    onSecondaryContainer = NightOnSecondaryContainer,
     background = NightBackground,
     onBackground = NightOnSurface,
     surface = NightSurface,
     onSurface = NightOnSurface,
     surfaceVariant = NightSurfaceVariant,
     onSurfaceVariant = NightOnSurfaceVariant,
+    surfaceContainer = NightSurfaceContainer,
+    surfaceContainerLow = NightSurface,
+    surfaceContainerHigh = NightSurfaceVariant,
     outline = NightOutline,
     outlineVariant = NightOutline
 )
@@ -51,12 +65,17 @@ private val DawnScheme: ColorScheme = lightColorScheme(
     primaryContainer = DawnPrimaryContainer,
     onPrimaryContainer = DawnOnPrimaryContainer,
     secondary = DawnPrimary,
+    secondaryContainer = DawnSecondaryContainer,
+    onSecondaryContainer = DawnOnSecondaryContainer,
     background = DawnBackground,
     onBackground = DawnOnSurface,
     surface = DawnSurface,
     onSurface = DawnOnSurface,
     surfaceVariant = DawnSurfaceVariant,
     onSurfaceVariant = DawnOnSurfaceVariant,
+    surfaceContainer = DawnSurfaceContainer,
+    surfaceContainerLow = DawnSurface,
+    surfaceContainerHigh = DawnSurfaceVariant,
     outline = DawnOutline,
     outlineVariant = DawnOutline
 )
@@ -67,12 +86,17 @@ private val DuskScheme: ColorScheme = lightColorScheme(
     primaryContainer = DuskPrimaryContainer,
     onPrimaryContainer = DuskOnPrimaryContainer,
     secondary = DuskPrimary,
+    secondaryContainer = DuskSecondaryContainer,
+    onSecondaryContainer = DuskOnSecondaryContainer,
     background = DuskBackground,
     onBackground = DuskOnSurface,
     surface = DuskSurface,
     onSurface = DuskOnSurface,
     surfaceVariant = DuskSurfaceVariant,
     onSurfaceVariant = DuskOnSurfaceVariant,
+    surfaceContainer = DuskSurfaceContainer,
+    surfaceContainerLow = DuskSurface,
+    surfaceContainerHigh = DuskSurfaceVariant,
     outline = DuskOutline,
     outlineVariant = DuskOutline
 )
@@ -102,6 +126,7 @@ fun resolveEffectiveTheme(mode: ThemeMode): ThemeMode {
 @Composable
 fun HachihiTheme(
     themeMode: ThemeMode = ThemeMode.DAY,
+    remoteOnlyMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -115,6 +140,18 @@ fun HachihiTheme(
         else -> DayScheme
     }
     val isDark = effective == ThemeMode.NIGHT
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            // Header is primary color (dark blue/teal/lavender in light themes, bright blue in dark theme).
+            // In fullscreen remote mode the background follows the screen background instead.
+            controller.isAppearanceLightStatusBars = if (remoteOnlyMode) !isDark else isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
 
     CompositionLocalProvider(LocalIsDarkTheme provides isDark) {
         MaterialTheme(

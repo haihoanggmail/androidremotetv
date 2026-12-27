@@ -16,7 +16,7 @@ import java.util.TimeZone
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "hachihi_remote.db", null, 1) {
+class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "hachihi_remote.db", null, 2) {
 
     private val prefs = context.getSharedPreferences("hachihi_prefs", Context.MODE_PRIVATE)
     private var wrongPinAttempts = 0
@@ -30,7 +30,8 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                 name TEXT NOT NULL,
                 ip TEXT UNIQUE NOT NULL,
                 mode TEXT NOT NULL,
-                port INTEGER NOT NULL
+                port INTEGER NOT NULL,
+                mac TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -103,7 +104,11 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial version
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE devices ADD COLUMN mac TEXT NOT NULL DEFAULT ''")
+            } catch (_: Exception) {}
+        }
     }
 
     fun utcNow(): String {
@@ -120,7 +125,7 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
     @Synchronized
     fun getDevices(): List<TvDevice> {
         val out = mutableListOf<TvDevice>()
-        readableDatabase.rawQuery("SELECT id, name, ip, mode, port FROM devices ORDER BY id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, name, ip, mode, port, mac FROM devices ORDER BY id", null).use { c ->
             while (c.moveToNext()) {
                 val mode = DeviceMode.fromId(c.getString(3))
                 out.add(
@@ -129,7 +134,8 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                         name = c.getString(1),
                         ip = c.getString(2),
                         mode = mode,
-                        port = c.getInt(4)
+                        port = c.getInt(4),
+                        mac = c.getString(5).orEmpty()
                     )
                 )
             }
@@ -138,21 +144,28 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
     }
 
     @Synchronized
-    fun upsertDevice(name: String, ip: String, mode: DeviceMode, port: Int): TvDevice {
+    fun upsertDevice(name: String, ip: String, mode: DeviceMode, port: Int, mac: String = ""): TvDevice {
         val cleanIp = ip.trim()
+        val cleanMac = LanUtils.normalizeMac(mac)
         require(LanUtils.isPrivateIpv4(cleanIp)) { "Chỉ hỗ trợ IPv4 LAN riêng" }
         val db = writableDatabase
         db.beginTransaction()
         try {
             var existingId: Int? = null
-            db.rawQuery("SELECT id, mode FROM devices WHERE ip=?", arrayOf(cleanIp)).use { c ->
-                if (c.moveToFirst()) existingId = c.getInt(0)
+            var existingMac = ""
+            db.rawQuery("SELECT id, mac FROM devices WHERE ip=?", arrayOf(cleanIp)).use { c ->
+                if (c.moveToFirst()) {
+                    existingId = c.getInt(0)
+                    existingMac = c.getString(1).orEmpty()
+                }
             }
+            val finalMac = cleanMac.ifEmpty { existingMac }
             val finalId = if (existingId != null) {
                 val cv = ContentValues().apply {
                     put("name", name.trim().ifEmpty { "Thiết bị" }.take(80))
                     put("mode", mode.id)
                     put("port", port.coerceIn(1, 65535))
+                    put("mac", finalMac)
                 }
                 db.update("devices", cv, "id=?", arrayOf(existingId.toString()))
                 existingId!!
@@ -167,19 +180,27 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                     put("ip", cleanIp)
                     put("mode", mode.id)
                     put("port", port.coerceIn(1, 65535))
+                    put("mac", finalMac)
                 }
                 db.insertOrThrow("devices", null, cv)
                 nextId
             }
             db.setTransactionSuccessful()
-            return TvDevice(finalId, name.trim().ifEmpty { "Thiết bị" }.take(80), cleanIp, mode, port.coerceIn(1, 65535))
+            return TvDevice(
+                id = finalId,
+                name = name.trim().ifEmpty { "Thiết bị" }.take(80),
+                ip = cleanIp,
+                mode = mode,
+                port = port.coerceIn(1, 65535),
+                mac = finalMac
+            )
         } finally {
             db.endTransaction()
         }
     }
 
     @Synchronized
-    fun updateDevice(id: Int, name: String, ip: String, mode: DeviceMode, port: Int) {
+    fun updateDevice(id: Int, name: String, ip: String, mode: DeviceMode, port: Int, mac: String? = null) {
         val cleanIp = ip.trim()
         require(LanUtils.isPrivateIpv4(cleanIp)) { "Chỉ hỗ trợ IPv4 LAN riêng" }
         val cv = ContentValues().apply {
@@ -187,7 +208,18 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
             put("ip", cleanIp)
             put("mode", mode.id)
             put("port", port.coerceIn(1, 65535))
+            if (mac != null) {
+                put("mac", LanUtils.normalizeMac(mac))
+            }
         }
+        writableDatabase.update("devices", cv, "id=?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun updateDeviceMac(id: Int, mac: String) {
+        val norm = LanUtils.normalizeMac(mac)
+        if (norm.isEmpty()) return
+        val cv = ContentValues().apply { put("mac", norm) }
         writableDatabase.update("devices", cv, "id=?", arrayOf(id.toString()))
     }
 
@@ -366,7 +398,8 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
             selectedIds = readIntList("selected_ids"),
             favoriteIds = readIntList("fav_ids"),
             imageSlideSeconds = prefs.getInt("slide_sec", 10).coerceIn(3, 600),
-            repeatQueue = prefs.getBoolean("repeat_q", false)
+            repeatQueue = prefs.getBoolean("repeat_q", false),
+            hapticsEnabled = prefs.getBoolean("haptics", true)
         )
     }
 
@@ -382,6 +415,7 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
             .putString("fav_ids", JSONArray(p.favoriteIds).toString())
             .putInt("slide_sec", p.imageSlideSeconds)
             .putBoolean("repeat_q", p.repeatQueue)
+            .putBoolean("haptics", p.hapticsEnabled)
             .apply()
     }
 
@@ -585,6 +619,7 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
             put("extra_ranges", JSONArray(p.extraScanRanges))
             put("slide_sec", p.imageSlideSeconds)
             put("repeat_q", p.repeatQueue)
+            put("haptics", p.hapticsEnabled)
         }
         root.put("preferences", prefsObj)
 
@@ -595,6 +630,7 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                 put("ip", d.ip)
                 put("mode", d.mode.id)
                 put("port", d.port)
+                if (d.mac.isNotEmpty()) put("mac", d.mac)
             })
         }
         root.put("devices", devArr)
@@ -671,7 +707,8 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                     name = o.optString("name", "Thiết bị"),
                     ip = ip,
                     mode = DeviceMode.fromId(o.optString("mode", "remote")),
-                    port = o.optInt("port", 6466)
+                    port = o.optInt("port", 6466),
+                    mac = o.optString("mac", "")
                 )
                 importedDevices++
             }
@@ -691,7 +728,8 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
                     touchpadMode = p.optBoolean("touchpad", cur.touchpadMode),
                     extraScanRanges = extra,
                     imageSlideSeconds = p.optInt("slide_sec", cur.imageSlideSeconds).coerceIn(3, 600),
-                    repeatQueue = p.optBoolean("repeat_q", cur.repeatQueue)
+                    repeatQueue = p.optBoolean("repeat_q", cur.repeatQueue),
+                    hapticsEnabled = p.optBoolean("haptics", cur.hapticsEnabled)
                 )
             )
         }

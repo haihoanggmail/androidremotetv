@@ -87,10 +87,12 @@ fun DevicesScreen(
     onIdentifyIp: suspend (String) -> DiscoveredDevice?,
     onTestTcpPort: suspend (String, Int) -> Pair<String, Int?>,
     onTestTclVolDown: suspend (String, Int) -> Result<String>,
-    onSaveDevice: (Int?, String, String, DeviceMode, Int, Boolean) -> Boolean,
+    onSaveDevice: (Int?, String, String, DeviceMode, Int, Boolean, String) -> Boolean,
     onDeleteDevices: (List<Int>) -> Unit,
     onConnectDevices: (List<Int>) -> Unit,
     onPairDevice: (Int) -> Unit,
+    onWakeDevice: (Int) -> Unit,
+    onSaveBrandCredential: (Int, String) -> Unit,
     onExportScanCsv: () -> Unit,
     onExportScanJson: () -> Unit,
     onRefreshLogs: () -> Unit,
@@ -119,11 +121,54 @@ fun DevicesScreen(
     var formName by remember { mutableStateOf("") }
     var formIp by remember { mutableStateOf("") }
     var formPort by remember { mutableStateOf("6466") }
+    var formMac by remember { mutableStateOf("") }
     var formMsg by remember { mutableStateOf("") }
     var catalogExpanded by remember { mutableStateOf(false) }
     var modeExpanded by remember { mutableStateOf(false) }
     var showTclConfirmDialog by remember { mutableStateOf(false) }
     var deleteConfirmIds by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var credDialogDevice by remember { mutableStateOf<TvDevice?>(null) }
+    var credInput by remember { mutableStateOf("") }
+
+    credDialogDevice?.let { target ->
+        AlertDialog(
+            onDismissRequest = { credDialogDevice = null },
+            title = {
+                Text(
+                    if (target.mode == DeviceMode.SONY) Strings.t(lang, "Nhập PSK Sony Bravia", "Enter Sony Bravia PSK")
+                    else Strings.t(lang, "Nhập AUTH Token Vizio", "Enter Vizio AUTH Token")
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (target.mode == DeviceMode.SONY) {
+                            Strings.t(lang, "Trên TV: Cài đặt → Mạng → IP Control → Pre-Shared Key (mặc định thường là 0000).", "On TV: Settings → Network → IP Control → Pre-Shared Key (often 0000).")
+                        } else {
+                            Strings.t(lang, "Nhập AUTH token đã ghép đôi với TV Vizio SmartCast.", "Enter the AUTH token paired with your Vizio SmartCast TV.")
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = credInput,
+                        onValueChange = { credInput = it },
+                        singleLine = true,
+                        label = { Text(if (target.mode == DeviceMode.SONY) "PSK" else "AUTH Token") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveBrandCredential(target.id, credInput)
+                    credDialogDevice = null
+                }) { Text(Strings.t(lang, "Lưu & kết nối", "Save & connect")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { credDialogDevice = null }) { Text(Strings.t(lang, "Hủy", "Cancel")) }
+            }
+        )
+    }
 
     if (showTclConfirmDialog) {
         AlertDialog(
@@ -217,6 +262,7 @@ fun DevicesScreen(
                                     formIp = d.ip
                                     formMode = d.mode
                                     formPort = d.port.toString()
+                                    formMac = d.mac
                                     selectedCatalogItem = DeviceCatalog.ITEMS.firstOrNull { it.driver == d.mode.id } ?: DeviceCatalog.ITEMS.last()
                                 },
                                 enabled = selectedList.size == 1
@@ -261,7 +307,8 @@ fun DevicesScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(d.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        text = "${d.ip}:${d.port} • ${Strings.modeLabel(d.mode)}",
+                                        text = "${d.ip}:${d.port} • ${Strings.modeLabel(d.mode)}" +
+                                            if (d.mac.isNotBlank()) " • WoL" else "",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -270,6 +317,34 @@ fun DevicesScreen(
                                     }
                                 }
                                 StatusPill(d.state, lang, if (d.pairSecondsLeft > 0) " (${d.pairSecondsLeft}s)" else "")
+                                if (d.mode == DeviceMode.REMOTE && d.error.startsWith("InvalidAuth")) {
+                                    Spacer(Modifier.width(6.dp))
+                                    OutlinedButton(
+                                        onClick = { onPairDevice(d.id) },
+                                        modifier = Modifier.testTag("saved_device_pin_${d.id}")
+                                    ) {
+                                        Text("PIN")
+                                    }
+                                } else if (d.mode == DeviceMode.SONY || d.mode == DeviceMode.VIZIO) {
+                                    Spacer(Modifier.width(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            credInput = ""
+                                            credDialogDevice = d
+                                        },
+                                        modifier = Modifier.testTag("saved_device_cred_${d.id}")
+                                    ) {
+                                        Text(if (d.mode == DeviceMode.SONY) "PSK" else "Token")
+                                    }
+                                } else if (d.mac.isNotBlank() && d.state != com.hachihi.remote.data.ConnectionState.CONNECTED) {
+                                    Spacer(Modifier.width(6.dp))
+                                    OutlinedButton(
+                                        onClick = { onWakeDevice(d.id) },
+                                        modifier = Modifier.testTag("saved_device_wol_${d.id}")
+                                    ) {
+                                        Text("WoL")
+                                    }
+                                }
                             }
                         }
                     }
@@ -496,8 +571,18 @@ fun DevicesScreen(
                     )
                     ExposedDropdownMenu(expanded = catalogExpanded, onDismissRequest = { catalogExpanded = false }) {
                         DeviceCatalog.ITEMS.forEach { item ->
+                            val badge = driverStatusLabel(lang, item.status, item.driver != null)
                             DropdownMenuItem(
-                                text = { Text("${item.brand} — ${item.model} (${item.status})") },
+                                text = {
+                                    Column {
+                                        Text("${item.brand} — ${item.model}", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = driverStatusColor(item.status, item.driver != null)
+                                        )
+                                    }
+                                },
                                 onClick = {
                                     selectedCatalogItem = item
                                     if (item.driver != null && item.driver != "custom") {
@@ -538,8 +623,13 @@ fun DevicesScreen(
                     }
                 }
 
+                DriverSupportBadge(
+                    lang = lang,
+                    status = selectedCatalogItem.status,
+                    hasDriver = selectedCatalogItem.driver != null
+                )
                 Text(
-                    text = "${selectedCatalogItem.status} • ${selectedCatalogItem.authMethod} • ${selectedCatalogItem.notes}",
+                    text = "${selectedCatalogItem.authMethod} • ${selectedCatalogItem.notes}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -571,6 +661,15 @@ fun DevicesScreen(
                     )
                 }
 
+                OutlinedTextField(
+                    value = formMac,
+                    onValueChange = { formMac = it },
+                    label = { Text(Strings.t(lang, "Địa chỉ MAC (tùy chọn, dùng bật TV Wake-on-LAN)", "MAC address (optional, for Wake-on-LAN)")) },
+                    placeholder = { Text("aa:bb:cc:dd:ee:ff") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("device_mac_input")
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
@@ -583,6 +682,7 @@ fun DevicesScreen(
                                     formMsg = Strings.t(lang, "Không thấy cổng điều khiển mở", "No open control port found")
                                 } else {
                                     if (formName.isBlank()) formName = d.name
+                                    if (d.mac.isNotBlank()) formMac = d.mac
                                     d.suggestion?.let { s ->
                                         selectedCatalogItem = s.item
                                         if (s.item.driver != null && s.item.driver != "custom") {
@@ -625,11 +725,12 @@ fun DevicesScreen(
                     Button(
                         onClick = {
                             val port = formPort.toIntOrNull() ?: formMode.defaultPort
-                            val ok = onSaveDevice(editId, formName, formIp, formMode, port, editId == null)
+                            val ok = onSaveDevice(editId, formName, formIp, formMode, port, editId == null, formMac)
                             if (ok) {
                                 editId = null
                                 formName = ""
                                 formIp = ""
+                                formMac = ""
                                 formMsg = "✓ " + Strings.t(lang, "Đã lưu", "Saved")
                             }
                         },
@@ -638,7 +739,7 @@ fun DevicesScreen(
                     ) { Text(Strings.t(lang, "Lưu", "Save")) }
                     if (editId != null) {
                         OutlinedButton(onClick = {
-                            editId = null; formName = ""; formIp = ""; formMsg = ""
+                            editId = null; formName = ""; formIp = ""; formMac = ""; formMsg = ""
                         }) { Text(Strings.t(lang, "Hủy sửa", "Cancel")) }
                     }
                 }
@@ -777,6 +878,12 @@ private fun DiscoveredDeviceCard(
     onAddAndConnect: () -> Unit,
     onPrefill: () -> Unit
 ) {
+    val hasDriver = device.mode != null
+    val status = device.suggestion?.item?.status ?: when (device.mode) {
+        DeviceMode.REMOTE, DeviceMode.SAMSUNG, DeviceMode.LG, DeviceMode.ROKU, DeviceMode.CAST -> "Beta"
+        DeviceMode.TCL, DeviceMode.SONY, DeviceMode.ADB, DeviceMode.PHILIPS, DeviceMode.PANASONIC, DeviceMode.VIZIO -> "Experimental"
+        null -> "Planned"
+    }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -784,7 +891,20 @@ private fun DiscoveredDeviceCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(12.dp)) {
-            Text(device.name, style = MaterialTheme.typography.titleSmall)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = device.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                DriverSupportBadge(lang = lang, status = status, hasDriver = hasDriver)
+            }
             Text(
                 text = listOf(device.ip, device.brand.ifEmpty { device.brandHint }, device.model)
                     .filter { it.isNotEmpty() }.joinToString(" • "),
@@ -802,8 +922,19 @@ private fun DiscoveredDeviceCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (!hasDriver) {
+                Text(
+                    text = Strings.t(
+                        lang,
+                        "Thiết bị này hiện chưa có driver điều khiển trong ứng dụng.",
+                        "No control driver is available for this TV yet."
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                if (device.mode != null) {
+                if (hasDriver) {
                     Button(onClick = onAddAndConnect) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -817,5 +948,59 @@ private fun DiscoveredDeviceCard(
                 }
             }
         }
+    }
+}
+
+private fun driverStatusLabel(
+    lang: com.hachihi.remote.data.AppLang,
+    status: String,
+    hasDriver: Boolean
+): String {
+    val s = status.lowercase()
+    return when {
+        !hasDriver || s.contains("planned") -> Strings.t(lang, "Dự kiến • Chưa có driver", "Planned • No driver")
+        s.contains("stable") -> Strings.t(lang, "Hỗ trợ đầy đủ", "Full support")
+        s.contains("beta") -> Strings.t(lang, "Hỗ trợ tốt (Beta)", "Supported (Beta)")
+        else -> Strings.t(lang, "Thử nghiệm", "Experimental")
+    }
+}
+
+@Composable
+private fun driverStatusColor(status: String, hasDriver: Boolean): Color {
+    val s = status.lowercase()
+    return when {
+        !hasDriver || s.contains("planned") -> MaterialTheme.colorScheme.onSurfaceVariant
+        s.contains("stable") -> Color(0xFF15803D)
+        s.contains("beta") -> MaterialTheme.colorScheme.primary
+        else -> Color(0xFFB45309)
+    }
+}
+
+@Composable
+private fun DriverSupportBadge(
+    lang: com.hachihi.remote.data.AppLang,
+    status: String,
+    hasDriver: Boolean
+) {
+    val s = status.lowercase()
+    val (bg, fg) = when {
+        !hasDriver || s.contains("planned") -> MaterialTheme.colorScheme.surface to MaterialTheme.colorScheme.onSurfaceVariant
+        s.contains("stable") -> Color(0xFFDCFCE7) to Color(0xFF166534)
+        s.contains("beta") -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        else -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.5.dp, fg.copy(alpha = 0.25f))
+    ) {
+        Text(
+            text = driverStatusLabel(lang, status, hasDriver),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }

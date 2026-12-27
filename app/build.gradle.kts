@@ -27,21 +27,67 @@ android {
             keyPassword = "android"
         }
         create("release") {
+            fun firstNonBlank(vararg values: String?): String? =
+                values.firstOrNull { !it.isNullOrBlank() }?.trim()
+
+            fun lookup(vararg names: String): String? =
+                firstNonBlank(
+                    *names.flatMap { name ->
+                        listOf(
+                            System.getenv(name),
+                            System.getProperty(name),
+                            project.findProperty(name) as? String
+                        )
+                    }.toTypedArray()
+                )
+
             val props = Properties()
             val propsFile = file("${rootDir}/keystore.properties")
             if (propsFile.exists()) propsFile.inputStream().use { props.load(it) }
-            val envStore = System.getenv("KEYSTORE_PATH") ?: System.getenv("RELEASE_STORE_FILE")
-            if (props.getProperty("storeFile") != null) {
-                // Khóa phát hành riêng do tools/make-keystore tạo (không bao giờ đưa lên GitHub).
-                storeFile = file("${rootDir}/" + props.getProperty("storeFile"))
-                storePassword = props.getProperty("storePassword")
-                keyAlias = props.getProperty("keyAlias")
-                keyPassword = props.getProperty("keyPassword")
+
+            val propStore = props.getProperty("storeFile")?.trim()
+            val envStore = lookup(
+                "KEYSTORE_PATH",
+                "RELEASE_STORE_FILE",
+                "KEYSTORE_FILE",
+                "android.injected.signing.store.file"
+            )
+            if (!propStore.isNullOrBlank()) {
+                // Khóa phát hành riêng do make-keystore tạo (không bao giờ đưa lên GitHub).
+                val sf = file(propStore)
+                storeFile = if (sf.isAbsolute) sf else file("${rootDir}/$propStore")
+                storePassword = props.getProperty("storePassword")?.trim().orEmpty()
+                keyAlias = props.getProperty("keyAlias")?.trim().orEmpty()
+                keyPassword = props.getProperty("keyPassword")?.trim().orEmpty().ifBlank { storePassword.orEmpty() }
             } else if (!envStore.isNullOrBlank() && file(envStore).exists()) {
+                val resolvedStorePassword = lookup(
+                    "KEYSTORE_PASSWORD",
+                    "KEYSTORE_STORE_PASSWORD",
+                    "KEY_STORE_PASSWORD",
+                    "STORE_PASSWORD",
+                    "KEYSTORE_PASS",
+                    "RELEASE_STORE_PASSWORD",
+                    "android.injected.signing.store.password"
+                )
+                val resolvedKeyAlias = lookup(
+                    "KEY_ALIAS",
+                    "KEYSTORE_ALIAS",
+                    "KEYSTORE_KEY_ALIAS",
+                    "RELEASE_KEY_ALIAS",
+                    "android.injected.signing.key.alias"
+                )
+                val resolvedKeyPassword = lookup(
+                    "KEY_PASSWORD",
+                    "KEYSTORE_KEY_PASSWORD",
+                    "KEY_PASS",
+                    "RELEASE_KEY_PASSWORD",
+                    "android.injected.signing.key.password"
+                ) ?: resolvedStorePassword
+
                 storeFile = file(envStore)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: System.getenv("RELEASE_STORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: System.getenv("RELEASE_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+                storePassword = resolvedStorePassword.orEmpty()
+                keyAlias = resolvedKeyAlias.orEmpty()
+                keyPassword = resolvedKeyPassword.orEmpty()
             } else {
                 storeFile = file("${rootDir}/debug.keystore")
                 storePassword = "android"

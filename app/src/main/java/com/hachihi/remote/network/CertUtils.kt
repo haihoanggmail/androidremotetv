@@ -11,9 +11,11 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
@@ -108,8 +110,10 @@ object CertUtils {
                 val keySpec = PKCS8EncodedKeySpec(decryptBytes(keyEnc.readBytes()))
                 val priv = KeyFactory.getInstance("RSA").generatePrivate(keySpec)
                 return ClientIdentity(cert, priv)
-            } catch (_: Exception) {
-                // Regenerate corrupted or invalidated identity
+            } catch (e: Exception) {
+                android.util.Log.w("CertUtils", "Không giải mã được chứng chỉ cho $ip, sẽ tạo lại (cần ghép nối lại PIN)", e)
+                // Old client keypair is gone — clear stale server fingerprint so re-pairing starts clean.
+                File(dir, "server_fp.enc").delete()
             }
         }
 
@@ -127,6 +131,23 @@ object CertUtils {
         return ClientIdentity(cert, kp.private)
     }
 
+    fun certFingerprintSha256(cert: X509Certificate): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        return digest.joinToString(":") { "%02X".format(it) }
+    }
+
+    fun savePinnedServerFingerprint(context: Context, ip: String, cert: X509Certificate) {
+        val dir = File(context.filesDir, "certs/$ip").apply { mkdirs() }
+        val fpFile = File(dir, "server_fp.enc")
+        fpFile.writeBytes(encryptBytes(certFingerprintSha256(cert).toByteArray(Charsets.UTF_8)))
+    }
+
+    fun loadPinnedServerFingerprint(context: Context, ip: String): String? {
+        val fpFile = File(context.filesDir, "certs/$ip/server_fp.enc")
+        if (!fpFile.exists()) return null
+        return runCatching { String(decryptBytes(fpFile.readBytes()), Charsets.UTF_8) }.getOrNull()
+    }
+
     fun copyIdentity(context: Context, fromIp: String, toIp: String): Boolean {
         val src = File(context.filesDir, "certs/$fromIp")
         val dst = File(context.filesDir, "certs/$toIp")
@@ -136,10 +157,21 @@ object CertUtils {
         dst.mkdirs()
         sc.copyTo(File(dst, "cert.enc"), overwrite = true)
         sk.copyTo(File(dst, "key.enc"), overwrite = true)
+        val fp = File(src, "server_fp.enc")
+        if (fp.exists()) fp.copyTo(File(dst, "server_fp.enc"), overwrite = true)
         return true
     }
 
-    fun createSslContext(identity: ClientIdentity): Pair<SSLContext, Array<X509Certificate?>> {
+    /**
+     * Builds an SSLContext for LAN-only Android TV Remote v2 TLS.
+     * Uses TOFU (Trust On First Use) fingerprint pinning: during initial pairing,
+     * expectedServerFingerprint is null and the TV cert is captured for Polo SHA-256 PIN verification.
+     * On subsequent control connections, if a pinned fingerprint exists, the peer certificate MUST match.
+     */
+    fun createSslContext(
+        identity: ClientIdentity,
+        expectedServerFingerprint: String? = null
+    ): Pair<SSLContext, Array<X509Certificate?>> {
         val serverCertHolder = arrayOfNulls<X509Certificate>(1)
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null, null)
@@ -148,11 +180,18 @@ object CertUtils {
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
             init(ks, charArrayOf())
         }
-        // LAN-only self-signed TV certificates: capture peer cert for Polo SHA-256 PIN verification.
-        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+        val tofuTrustManager = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                if (chain.isNotEmpty()) serverCertHolder[0] = chain[0]
+                if (chain.isEmpty()) throw CertificateException("TV không gửi chứng chỉ TLS")
+                val leaf = chain[0]
+                serverCertHolder[0] = leaf
+                if (!expectedServerFingerprint.isNullOrBlank()) {
+                    val actual = certFingerprintSha256(leaf)
+                    if (!actual.equals(expectedServerFingerprint, ignoreCase = true)) {
+                        throw CertificateException("Chứng chỉ TV đã thay đổi. Vui lòng ghép nối lại mã PIN.")
+                    }
+                }
             }
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         })
@@ -169,7 +208,7 @@ object CertUtils {
             override fun getPrivateKey(alias: String?): PrivateKey? = base.getPrivateKey(alias)
         }
         val ctx = SSLContext.getInstance("TLS")
-        ctx.init(arrayOf<javax.net.ssl.KeyManager>(alwaysClient), trustAll, SecureRandom())
+        ctx.init(arrayOf<javax.net.ssl.KeyManager>(alwaysClient), tofuTrustManager, SecureRandom())
         return ctx to serverCertHolder
     }
 

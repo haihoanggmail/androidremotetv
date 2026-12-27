@@ -14,6 +14,9 @@ class BrandSessions(context: Context) {
             DeviceMode.LG -> Brand.LG
             DeviceMode.ROKU -> Brand.ROKU
             DeviceMode.SONY -> Brand.SONY
+            DeviceMode.PHILIPS -> Brand.PHILIPS
+            DeviceMode.PANASONIC -> Brand.PANASONIC
+            DeviceMode.VIZIO -> Brand.VIZIO
             else -> null
         }
 
@@ -53,8 +56,13 @@ class BrandSessions(context: Context) {
         return r
     }
 
-    /** Dùng cho Sony: người dùng nhập PSK. */
-    fun saveCredential(id: Int, value: String) = prefs.edit().putString("cred_$id", value).apply()
+    /** Dùng cho Sony (PSK) hoặc Vizio (AUTH token). */
+    fun saveCredential(id: Int, value: String) {
+        prefs.edit().putString("cred_$id", value.trim()).apply()
+        drop(id)
+    }
+
+    fun getCredential(id: Int): String = prefs.getString("cred_$id", null).orEmpty()
 
     fun drop(id: Int) { sessions.remove(id)?.close() }
     fun closeAll() { sessions.values.forEach { it.close() }; sessions.clear() }

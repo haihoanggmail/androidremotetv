@@ -19,25 +19,38 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,15 +87,16 @@ import java.util.Locale
 
 private enum class MainTab(
     val tag: String,
-    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
     val labelVi: String,
     val labelEn: String
 ) {
-    REMOTE("tab_remote", Icons.Rounded.SettingsRemote, "Remote", "Remote"),
-    DEVICES("tab_devices", Icons.Rounded.Devices, "Thiết bị", "Devices"),
-    MEDIA("tab_media", Icons.Rounded.Cast, "Media", "Media"),
-    AUTOMATION("tab_automation", Icons.Rounded.Schedule, "Lịch hẹn", "Schedule"),
-    SETTINGS("tab_settings", Icons.Rounded.Settings, "Cài đặt", "Settings");
+    REMOTE("tab_remote", Icons.Rounded.SettingsRemote, Icons.Outlined.SettingsRemote, "Remote", "Remote"),
+    DEVICES("tab_devices", Icons.Rounded.Devices, Icons.Outlined.Devices, "Thiết bị", "Devices"),
+    MEDIA("tab_media", Icons.Rounded.Cast, Icons.Outlined.Cast, "Media", "Media"),
+    AUTOMATION("tab_automation", Icons.Rounded.Schedule, Icons.Outlined.Schedule, "Lịch hẹn", "Schedule"),
+    SETTINGS("tab_settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "Cài đặt", "Settings");
 
     fun label(lang: AppLang): String = Strings.t(lang, labelVi, labelEn)
 }
@@ -102,7 +116,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by vm.uiState.collectAsStateWithLifecycle()
-            HachihiTheme(themeMode = state.prefs.themeMode) {
+            HachihiTheme(themeMode = state.prefs.themeMode, remoteOnlyMode = state.remoteOnlyMode) {
                 HachihiApp(state = state, vm = vm)
                 com.hachihi.remote.ui.components.CrashReportDialog(lang = state.prefs.lang)
             }
@@ -297,11 +311,29 @@ private fun HachihiApp(
 
     val selectedDevices = state.devices.filter { it.id in state.prefs.selectedIds }
 
+    val apkVersionName = remember(context) {
+        com.hachihi.remote.update.UpdateChecker.currentVersion(context).second
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 840.dp && !state.remoteOnlyMode
+        val navItemColors = NavigationBarItemDefaults.colors(
+            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        val railItemColors = NavigationRailItemDefaults.colors(
+            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 if (!state.remoteOnlyMode) {
@@ -319,15 +351,36 @@ private fun HachihiApp(
             },
             bottomBar = {
                 if (!useNavRail && !state.remoteOnlyMode) {
-                    NavigationBar {
-                        MainTab.entries.forEach { tab ->
-                            NavigationBarItem(
-                                selected = currentTab == tab,
-                                onClick = { currentTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = tab.label(lang)) },
-                                label = { Text(tab.label(lang)) },
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                    Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            windowInsets = NavigationBarDefaults.windowInsets
+                        ) {
+                            MainTab.entries.forEach { tab ->
+                                val isSelected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        Icon(
+                                            if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label(lang)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            tab.label(lang),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    colors = navItemColors,
+                                    modifier = Modifier.testTag(tab.tag)
+                                )
+                            }
                         }
                     }
                 }
@@ -337,16 +390,34 @@ private fun HachihiApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .imePadding()
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavRail) {
-                        NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
+                            modifier = Modifier.fillMaxHeight()
+                        ) {
                             MainTab.entries.forEach { tab ->
+                                val isSelected = currentTab == tab
                                 NavigationRailItem(
-                                    selected = currentTab == tab,
+                                    selected = isSelected,
                                     onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label(lang)) },
-                                    label = { Text(tab.label(lang)) },
+                                    icon = {
+                                        Icon(
+                                            if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label(lang)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            tab.label(lang),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = railItemColors,
                                     modifier = Modifier.testTag(tab.tag)
                                 )
                             }
@@ -364,6 +435,9 @@ private fun HachihiApp(
                                 onSaveGroup = vm::saveGroup,
                                 onDeleteGroup = vm::deleteGroup,
                                 onConnectDevices = { ids -> vm.connectDevices(ids, force = true) },
+                                onPairDevice = vm::startPairing,
+                                onAddDiscovered = { d -> vm.addMultipleDiscovered(listOf(d)) },
+                                onScanNetwork = { vm.scanNetwork(false, null) },
                                 onPressKey = vm::sendKey,
                                 onPerformAction = { act -> vm.performAction(act) },
                                 onSendText = vm::sendText,
@@ -375,6 +449,9 @@ private fun HachihiApp(
                                 onToggleTouchpad = vm::toggleTouchpad,
                                 onToggleRemoteOnly = vm::toggleRemoteOnly,
                                 onVoiceClick = ::onVoiceClick,
+                                onWakeDevice = vm::wakeDevice,
+                                onSelectIrProfile = vm::setIrProfile,
+                                onSendIrKey = vm::sendIrKey,
                                 onNavigateToDevices = { currentTab = MainTab.DEVICES },
                                 onNavigateToMedia = { currentTab = MainTab.MEDIA }
                             )
@@ -393,6 +470,8 @@ private fun HachihiApp(
                                 onDeleteDevices = vm::deleteSelectedDevices,
                                 onConnectDevices = { ids -> vm.connectDevices(ids, force = true) },
                                 onPairDevice = vm::startPairing,
+                                onWakeDevice = vm::wakeDevice,
+                                onSaveBrandCredential = vm::saveBrandCredential,
                                 onExportScanCsv = {
                                     val report = state.lastScanReport ?: return@DevicesScreen
                                     pendingExportText = LanUtils.buildScanReportCsv(report)
@@ -462,6 +541,7 @@ private fun HachihiApp(
                                 onSelectTheme = vm::updateTheme,
                                 onSelectSkin = vm::updateSkin,
                                 onSelectLayout = vm::updateLayout,
+                                onToggleHaptics = vm::toggleHaptics,
                                 onBackupConfig = {
                                     pendingExportText = vm.exportBackupJson()
                                     exportLauncher.launch("hachihi_remote_backup.json")
@@ -470,7 +550,7 @@ private fun HachihiApp(
                                     restoreLauncher.launch(arrayOf("application/json", "*/*"))
                                 },
                                 onExportApk = {
-                                    apkExportLauncher.launch("HACHIHI-Remote-v2.4.7.apk")
+                                    apkExportLauncher.launch("HACHIHI-Remote-v$apkVersionName.apk")
                                 },
                                 onShareApk = {
                                     scope.launch {
@@ -489,7 +569,7 @@ private fun HachihiApp(
                                                     Strings.t(lang, "Không đọc được file APK hiện tại", "Cannot read installed APK")
                                                 }
                                                 val dir = File(context.cacheDir, "apk_share").apply { mkdirs() }
-                                                val dest = File(dir, "HACHIHI-Remote-v2.4.7.apk")
+                                                val dest = File(dir, "HACHIHI-Remote-v$apkVersionName.apk")
                                                 src.inputStream().use { input ->
                                                     dest.outputStream().use { output ->
                                                         input.copyTo(output, bufferSize = 64 * 1024)

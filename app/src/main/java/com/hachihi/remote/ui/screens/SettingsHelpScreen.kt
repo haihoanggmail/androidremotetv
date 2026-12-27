@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -45,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -72,6 +76,7 @@ fun SettingsHelpScreen(
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectSkin: (RemoteSkin) -> Unit,
     onSelectLayout: (RemoteLayout) -> Unit,
+    onToggleHaptics: () -> Unit,
     onBackupConfig: () -> Unit,
     onRestoreConfig: () -> Unit,
     onExportApk: () -> Unit,
@@ -113,7 +118,8 @@ fun SettingsHelpScreen(
                             onSelectLanguage = onSelectLanguage,
                             onSelectTheme = onSelectTheme,
                             onSelectSkin = onSelectSkin,
-                            onSelectLayout = onSelectLayout
+                            onSelectLayout = onSelectLayout,
+                            onToggleHaptics = onToggleHaptics
                         )
                         BackupRestoreCard(
                             lang = lang,
@@ -145,7 +151,8 @@ fun SettingsHelpScreen(
                     onSelectLanguage = onSelectLanguage,
                     onSelectTheme = onSelectTheme,
                     onSelectSkin = onSelectSkin,
-                    onSelectLayout = onSelectLayout
+                    onSelectLayout = onSelectLayout,
+                    onToggleHaptics = onToggleHaptics
                 )
                 BackupRestoreCard(
                     lang = lang,
@@ -171,7 +178,8 @@ private fun PreferencesCard(
     onSelectLanguage: (AppLang) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectSkin: (RemoteSkin) -> Unit,
-    onSelectLayout: (RemoteLayout) -> Unit
+    onSelectLayout: (RemoteLayout) -> Unit,
+    onToggleHaptics: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -295,6 +303,37 @@ private fun PreferencesCard(
                     label = { Text(Strings.t(lang, "Smart TV đời cũ", "Legacy Smart TV")) }
                 )
             }
+
+            HorizontalDivider()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggleHaptics)
+            ) {
+                Icon(Icons.Rounded.Vibration, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = Strings.t(lang, "Rung phản hồi khi bấm phím", "Haptic feedback"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = Strings.t(lang, "Rung nhẹ khi chạm D-Pad và nút remote", "Subtle vibration on remote keys"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = state.prefs.hapticsEnabled,
+                    onCheckedChange = { onToggleHaptics() },
+                    modifier = Modifier.testTag("settings_haptics_switch")
+                )
+            }
         }
     }
 }
@@ -392,9 +431,12 @@ private fun ApkExportCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    val verName = androidx.compose.runtime.remember(context) {
+                        com.hachihi.remote.update.UpdateChecker.currentVersion(context).second
+                    }
                     if (apkSizeMb.isNotEmpty()) {
                         Text(
-                            text = "HACHIHI-Remote-v2.4.7.apk • $apkSizeMb",
+                            text = "HACHIHI-Remote-v$verName.apk • $apkSizeMb",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
@@ -503,25 +545,25 @@ private fun GuideAndTermsCard(
                 Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = Strings.t(lang, "Hướng dẫn nhanh", "Quick Guide"),
+                    text = Strings.t(lang, "Hướng dẫn & Phản hồi", "Guide & Feedback"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
             val guideItems = if (lang == AppLang.EN) listOf(
                 "1. Connect phone and TV / TV Box to the same Wi-Fi network.",
-                "2. Open Devices → Scan LAN to discover Android TV (6466/6467), TCL Legacy (4123), and Google Cast (8009).",
-                "3. For Android TV Remote v2, tap Pair and enter the 6-character hex code shown on the TV within 30 seconds.",
-                "4. Use Remote for D-Pad, touchpad swipe mode, numpad, voice commands, and pinned app shortcuts.",
-                "5. Use Media to stream local photos, videos, or audio directly to Cast-enabled TVs.",
-                "6. Samsung Tizen, LG webOS, Roku, and Sony Bravia remain listed as Planned (no driver yet)."
+                "2. Open Devices → Scan LAN (MulticastLock + mDNS + SSDP + active TCP probe + MAC OUI).",
+                "3. Supported drivers: Android TV / Google TV (6466/6467 PIN), Samsung Tizen (8002/8001), LG webOS (3001/3000), Roku (8060), Sony Bravia IRCC (PSK), Philips (1925), Panasonic (55000), Vizio (7345), TCL Legacy (4123), ADB over Wi-Fi (5555), and Google Cast (8009).",
+                "4. For boxes blocking Remote v2 (FPT/TV360/VNPT/Fire TV), enable ADB Debugging on port 5555 and select ADB Wi-Fi.",
+                "5. Save the TV MAC address (auto-captured when available) to wake offline TVs via Wake-on-LAN on Power.",
+                "6. Phones with a built-in IR blaster automatically show IR profile controls on the Remote tab. Hisense VIDAA (36669) remains Planned."
             ) else listOf(
                 "1. Kết nối điện thoại và TV / Box vào cùng mạng Wi-Fi nội bộ.",
-                "2. Vào mục Thiết bị → Quét LAN để tự tìm Android TV (6466/6467), TCL Legacy (4123) và Google Cast (8009).",
-                "3. Với Android TV Remote v2, bấm Ghép nối và nhập mã 6 ký tự trên màn hình TV trong 30 giây.",
-                "4. Dùng mục Remote để bấm D-Pad, trượt cảm ứng, bàn phím số, điều khiển giọng nói và mở app đã ghim.",
-                "5. Dùng mục Media để chiếu ảnh, video hoặc nhạc từ điện thoại lên TV/Chromecast.",
-                "6. Các dòng Samsung Tizen, LG webOS, Roku, Sony Bravia hiện ở trạng thái Dự kiến (chưa có driver)."
+                "2. Vào mục Thiết bị → Quét LAN (tự bật MulticastLock, dò mDNS + SSDP + TCP sweep + tra hãng MAC OUI).",
+                "3. Đã hỗ trợ: Android TV / Google TV (6466/6467 PIN), Samsung Tizen (8002/8001), LG webOS (3001/3000), Roku (8060), Sony Bravia IRCC (PSK), Philips (1925), Panasonic (55000), Vizio (7345), TCL Legacy (4123), ADB over Wi-Fi (5555) và Google Cast (8009).",
+                "4. Với đầu thu khóa Remote v2 (FPT/TV360/VNPT/Fire TV), bật ADB Debugging cổng 5555 rồi chọn giao thức ADB Wi-Fi.",
+                "5. Lưu địa chỉ MAC (tự nhận khi TV báo qua API/ARP) để bấm Nguồn tự bắn Wake-on-LAN đánh thức TV.",
+                "6. Điện thoại có mắt hồng ngoại (Xiaomi/Redmi/Poco/Huawei…) sẽ tự hiện nút điều khiển IR trên tab Remote. Hisense VIDAA (36669) hiện vẫn ở trạng thái Dự kiến."
             )
             guideItems.forEach { line ->
                 Text(text = line, style = MaterialTheme.typography.bodyMedium)

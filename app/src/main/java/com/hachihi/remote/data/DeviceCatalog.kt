@@ -5,20 +5,34 @@ import java.util.Locale
 object DeviceCatalog {
     val ITEMS: List<CatalogItem> = listOf(
         CatalogItem("TV Box", "FPT Play Box", "Android TV (Remote v2)", "remote", 6466, "Mã PIN hiện trên TV", "Cổng 6466 (điều khiển) và 6467 (ghép nối). Đã dùng ổn định trong app.", "Stable"),
-        CatalogItem("TV Box", "Xiaomi", "Mi Box / Mi TV Stick (Android TV)", "remote", 6466, "Mã PIN hiện trên TV", "Cùng giao thức Android TV Remote v2, chưa kiểm thử riêng.", "Experimental"),
-        CatalogItem("Smart TV", "Google / Android TV", "Google TV, Android TV (Sony, Philips, TCL Android...)", "remote", 6466, "Mã PIN hiện trên TV", "Dùng chung giao thức Remote v2. Hỗ trợ thật tùy từng model.", "Beta"),
+        CatalogItem("TV Box", "Viettel TV360 / Android Box", "ADB over Wi-Fi (TCP 5555)", "adb", 5555, "Bấm Cho phép USB debugging trên TV", "Dự phòng cực tốt cho FPT Play Box, TV360, VNPT SmartBox hoặc Fire TV khóa Remote v2.", "Experimental"),
+        CatalogItem("TV Box", "Xiaomi", "Mi Box / Mi TV Stick (Android TV)", "remote", 6466, "Mã PIN hiện trên TV", "Cùng giao thức Android TV Remote v2, chưa kiểm thử riêng.", "Beta"),
+        CatalogItem("Smart TV", "Google / Android TV", "Google TV, Android TV (Sony, Philips, TCL, Casper, Aqua, Coocaa...)", "remote", 6466, "Mã PIN hiện trên TV", "Dùng chung giao thức Remote v2. Hỗ trợ thật tùy từng model.", "Beta"),
+        CatalogItem("Smart TV", "Samsung", "Tizen (2016 trở lên)", "samsung", 8002, "Bấm Cho phép trên TV (lưu token)", "WebSocket WSS cổng 8002 (dự phòng WS 8001). Token được lưu lại sau lần ghép đầu.", "Beta"),
+        CatalogItem("Smart TV", "LG", "webOS", "lg", 3001, "Bấm Chấp nhận trên TV (lưu client-key)", "SSAP WebSocket WSS cổng 3001 (dự phòng WS 3000). Cần bật LG Connect Apps.", "Beta"),
+        CatalogItem("Smart TV", "Roku", "Roku TV / Roku Streaming Stick", "roku", 8060, "Không cần", "Giao thức ECP HTTP cổng 8060. Bật Control by mobile apps trên Roku.", "Beta"),
+        CatalogItem("Smart TV", "Sony", "Bravia IP Control (IRCC-IP)", "sony", 80, "Pre-Shared Key (mặc định 0000)", "Dùng cho Sony Linux/đời cũ hoặc bổ trợ khi Android TV Remote chưa bật.", "Experimental"),
         CatalogItem("Smart TV", "TCL", "Legacy Smart TV (ví dụ MS6586)", "tcl", 4123, "Không cần", "Chỉ gửi được phím, không mở được link. Mới xác nhận phím giảm âm lượng.", "Experimental"),
         CatalogItem("Smart TV", "TCL", "TCL Android TV", "remote", 6466, "Mã PIN hiện trên TV", "Thử cổng 6466. Nếu không mở, TV có thể thuộc dòng Legacy.", "Beta"),
-        CatalogItem("Smart TV", "Samsung", "Tizen (2016 trở lên)", null, 8002, "Bấm cho phép trên TV", "Chưa có driver. Cổng thường 8001/8002.", "Planned"),
-        CatalogItem("Smart TV", "LG", "webOS", null, 3000, "Bấm cho phép trên TV", "Chưa có driver. Cổng thường 3000/3001.", "Planned"),
-        CatalogItem("Smart TV", "Roku", "Roku TV / Roku ECP", null, 8060, "Không cần", "Chưa có driver. Giao thức HTTP đơn giản.", "Planned"),
-        CatalogItem("Smart TV", "Sony", "Bravia IP Control", null, 80, "PSK hoặc PIN", "Chưa có driver. Cần bật Remote Start / IP Control trên TV.", "Planned"),
+        CatalogItem("Smart TV", "Philips", "JointSpace API (1925)", "philips", 1925, "Không cần (API v1/v6)", "HTTP JSON cổng 1925 (dành cho Philips không chạy Android TV).", "Experimental"),
+        CatalogItem("Smart TV", "Panasonic", "Viera (SOAP 55000)", "panasonic", 55000, "Không cần", "HTTP SOAP cổng 55000 (dòng Viera hỗ trợ Remote Control).", "Experimental"),
+        CatalogItem("Smart TV", "Vizio", "SmartCast (HTTPS 7345)", "vizio", 7345, "AUTH token (từ ghép đôi)", "HTTPS JSON cổng 7345/9000. Nhập Auth token trong mục Thiết bị nếu TV yêu cầu.", "Experimental"),
+        CatalogItem("Smart TV", "Amazon", "Fire TV / Fire OS (qua ADB 5555)", "adb", 5555, "Cho phép ADB trên Fire TV", "Dò mDNS _amzn-wplay._tcp. Giao thức gốc 8080 chưa hỗ trợ, dùng ADB 5555.", "Experimental"),
+        CatalogItem("Smart TV", "Hisense", "VIDAA OS (36669 MQTT)", null, 36669, "Chưa có driver", "Đang dự kiến (dòng Hisense chạy Android TV chọn Google/Android TV ở trên).", "Planned"),
         CatalogItem("Media Player", "Google", "Chromecast (chỉ phát file)", "cast", 8009, "Không cần", "Chỉ dùng để gửi video, ảnh, nhạc lên TV, không điều khiển phím.", "Beta"),
         CatalogItem("Khác", "Tùy chỉnh", "Tự nhập giao thức và cổng", "custom", 6466, "Tùy giao thức", "Chọn giao thức ở bên dưới. Chỉ hiện các giao thức app đã có driver.", "Experimental")
     )
 
     val DRIVERS: Map<String, String> = linkedMapOf(
         "remote" to "Android TV Remote v2",
+        "samsung" to "Samsung Tizen (WSS 8002 / WS 8001)",
+        "lg" to "LG webOS (SSAP 3001 / 3000)",
+        "roku" to "Roku ECP (HTTP 8060)",
+        "sony" to "Sony Bravia IRCC-IP (PSK)",
+        "adb" to "ADB over Wi-Fi (TCP 5555)",
+        "philips" to "Philips JointSpace (1925)",
+        "panasonic" to "Panasonic Viera (55000)",
+        "vizio" to "Vizio SmartCast (7345)",
         "tcl" to "TCL Legacy (TCP 4123)",
         "cast" to "Google Cast (chỉ phát file)"
     )
@@ -68,7 +82,8 @@ object DeviceCatalog {
 
     val DIAGNOSTIC_PORTS: List<Int> = listOf(
         4123, 5978, 6550, 6553, 9541, 9999, 10002, 49152, 56789, 56790,
-        6466, 6467, 8009, 8008, 8060, 3000, 3001, 8001, 8002, 5555, 80, 443
+        6466, 6467, 8009, 8008, 8060, 3000, 3001, 8001, 8002, 5555,
+        1925, 1926, 7345, 9000, 55000, 36669, 8080, 80, 443
     )
 
     val BRAND_PATTERNS: List<Pair<String, Regex>> = listOf(
@@ -78,8 +93,10 @@ object DeviceCatalog {
         "LG" to Regex("\\blg\\b", RegexOption.IGNORE_CASE),
         "Sony" to Regex("\\bsony\\b|bravia", RegexOption.IGNORE_CASE),
         "TCL" to Regex("\\btcl\\b|ms6586", RegexOption.IGNORE_CASE),
-        "Hisense" to Regex("\\bhisense\\b", RegexOption.IGNORE_CASE),
+        "Hisense" to Regex("\\bhisense\\b|vidaa", RegexOption.IGNORE_CASE),
         "Skyworth" to Regex("\\bskyworth\\b", RegexOption.IGNORE_CASE),
+        "Vizio" to Regex("\\bvizio\\b|smartcast", RegexOption.IGNORE_CASE),
+        "Amazon" to Regex("\\bamazon\\b|fire.?tv|aft[a-z0-9]+", RegexOption.IGNORE_CASE),
         "Apple" to Regex("apple.?tv", RegexOption.IGNORE_CASE),
         "Roku" to Regex("\\broku\\b", RegexOption.IGNORE_CASE),
         "NVIDIA" to Regex("\\bnvidia\\b|shield android", RegexOption.IGNORE_CASE),
@@ -100,7 +117,13 @@ object DeviceCatalog {
         "webos" to ("LG" to "webOS"),
         "roku" to ("Roku" to "Roku"),
         "bravia" to ("Sony" to "Bravia"),
-        "sony" to ("Sony" to "Bravia")
+        "sony" to ("Sony" to "Bravia"),
+        "philips" to ("Philips" to "JointSpace"),
+        "panasonic" to ("Panasonic" to "Viera"),
+        "viera" to ("Panasonic" to "Viera"),
+        "vizio" to ("Vizio" to "SmartCast"),
+        "fire tv" to ("Amazon" to "Fire"),
+        "hisense" to ("Hisense" to "VIDAA")
     )
 
     fun knownBrand(vararg values: String?): String {
@@ -168,10 +191,35 @@ object DeviceCatalog {
                 item = findItem("LG", "webOS")
                 confidence = if ("lg" in text) "vừa" else "thấp"
             }
+            1925 in ports || 1926 in ports -> {
+                reasons.add("Mở cổng 1925/1926 (Philips JointSpace)")
+                item = findItem("Philips", "JointSpace")
+                confidence = if ("philips" in text) "cao" else "vừa"
+            }
+            55000 in ports -> {
+                reasons.add("Mở cổng 55000 (Panasonic Viera)")
+                item = findItem("Panasonic", "Viera")
+                confidence = if ("panasonic" in text || "viera" in text) "cao" else "vừa"
+            }
+            7345 in ports || 9000 in ports -> {
+                reasons.add("Mở cổng 7345/9000 (Vizio SmartCast)")
+                item = findItem("Vizio", "SmartCast")
+                confidence = if ("vizio" in text) "cao" else "vừa"
+            }
             brandByName?.first == "Sony" -> {
-                reasons.add("Hãng báo qua UPnP: Sony")
+                reasons.add("Hãng báo qua UPnP/HTTP: Sony")
                 item = findItem("Sony", "Bravia")
                 confidence = "vừa"
+            }
+            36669 in ports -> {
+                reasons.add("Mở cổng 36669 (Hisense VIDAA)")
+                item = findItem("Hisense", "VIDAA")
+                confidence = if ("hisense" in text) "cao" else "vừa"
+            }
+            5555 in ports -> {
+                reasons.add("Mở cổng ADB TCP 5555")
+                item = if (brandByName?.first == "Amazon") findItem("Amazon", "Fire") else findItem("Viettel TV360 / Android Box", "ADB")
+                confidence = if (brandByName != null) "cao" else "vừa"
             }
             8009 in ports || 8008 in ports -> {
                 reasons.add("Mở cổng Google Cast (8008/8009)")

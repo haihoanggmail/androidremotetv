@@ -21,7 +21,10 @@ enum class Brand(val label: String, val defaultPort: Int) {
     SAMSUNG("Samsung (Tizen)", 8002),
     LG("LG (webOS)", 3001),
     ROKU("Roku", 8060),
-    SONY("Sony Bravia", 80)
+    SONY("Sony Bravia", 80),
+    PHILIPS("Philips JointSpace", 1925),
+    PANASONIC("Panasonic Viera", 55000),
+    VIZIO("Vizio SmartCast", 7345)
 }
 
 /** Kết quả kết nối: cần ghép nối bằng popup trên TV, hoặc lưu được credential. */
@@ -48,6 +51,9 @@ object BrandDrivers {
             Brand.LG -> LgDriver(ip)
             Brand.ROKU -> RokuDriver(ip)
             Brand.SONY -> SonyDriver(ip)
+            Brand.PHILIPS -> PhilipsDriver(ip)
+            Brand.PANASONIC -> PanasonicDriver(ip)
+            Brand.VIZIO -> VizioDriver(ip)
         }
     }
 }

@@ -31,6 +31,10 @@ object Strings {
         DeviceMode.LG -> "LG webOS"
         DeviceMode.ROKU -> "Roku"
         DeviceMode.SONY -> "Sony Bravia"
+        DeviceMode.ADB -> "ADB Wi-Fi"
+        DeviceMode.PHILIPS -> "Philips JointSpace"
+        DeviceMode.PANASONIC -> "Panasonic Viera"
+        DeviceMode.VIZIO -> "Vizio SmartCast"
     }
 
     fun themeLabel(lang: AppLang, mode: ThemeMode): String = when (mode) {
